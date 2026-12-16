@@ -632,37 +632,71 @@ const HIGHLIGHTS = [
 ];
 
 function Highlights() {
-  const rowRef = useRef<HTMLDivElement>(null);
-  const step = (d: number) => {
-    const row = rowRef.current;
-    if (row) row.scrollLeft += d * row.clientWidth * 0.8;
-  };
+  const secRef = useRef<HTMLElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const sec = secRef.current;
+    const track = trackRef.current;
+    if (!sec || !track) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      sec.classList.add("hl-static");
+      return;
+    }
+    let dist = 0;
+    let raf = 0;
+    const layout = () => {
+      dist = Math.max(0, track.scrollWidth - window.innerWidth);
+      sec.style.height = `calc(100svh - 44px + ${dist}px)`;
+      update();
+    };
+    const update = () => {
+      raf = 0;
+      const top = sec.getBoundingClientRect().top - 44;
+      const p = dist ? Math.min(1, Math.max(0, -top / dist)) : 0;
+      track.style.transform = `translate3d(${-p * dist}px,0,0)`;
+      if (barRef.current) barRef.current.style.transform = `scaleX(${p})`;
+    };
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(update);
+    };
+    layout();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", layout);
+    const ro = new ResizeObserver(layout);
+    ro.observe(track);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", layout);
+      ro.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, []);
   return (
-    <section id="highlights" className="sec gray">
-      <div className="wrap">
-        <h2 className="h2">Get the highlights.</h2>
-      </div>
-      <div className="hl-row" ref={rowRef}>
-        {HIGHLIGHTS.map((h) => (
-          <figure key={h.b} className="hl-card">
-            {"video" in h && h.video ? (
-              <video src={h.video} poster={h.img} autoPlay muted loop playsInline aria-label={h.alt} />
-            ) : (
-              <img src={h.img} alt={h.alt} />
-            )}
-            <figcaption>
-              <b>{h.b}</b> {h.t}
-            </figcaption>
-          </figure>
-        ))}
-      </div>
-      <div className="wrap hl-nav">
-        <button onClick={() => step(-1)} aria-label="Previous">
-          <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6" /></svg>
-        </button>
-        <button onClick={() => step(1)} aria-label="Next">
-          <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" /></svg>
-        </button>
+    <section id="highlights" className="hl-pin gray" ref={secRef}>
+      <div className="hl-sticky">
+        <div className="wrap">
+          <h2 className="h2 hl-title">Get the highlights.</h2>
+        </div>
+        <div className="hl-track" ref={trackRef}>
+          {HIGHLIGHTS.map((h) => (
+            <figure key={h.b} className="hl-card">
+              {"video" in h && h.video ? (
+                <video src={h.video} poster={h.img} autoPlay muted loop playsInline aria-label={h.alt} />
+              ) : (
+                <img src={h.img} alt={h.alt} />
+              )}
+              <figcaption>
+                <b>{h.b}</b> {h.t}
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+        <div className="wrap">
+          <div className="hl-progress">
+            <div ref={barRef} />
+          </div>
+        </div>
       </div>
     </section>
   );
@@ -680,7 +714,7 @@ function Hero() {
   };
   return (
     <section id="overview" className="hero">
-      <video ref={videoRef} src="/hero-film-v3-4k.mp4" poster="/hero-film-v3-poster.jpg" autoPlay muted loop playsInline aria-label="Smart Soil Monitor product film" />
+      <video ref={videoRef} src="/smart_soil_monitor_4k_v3.mp4" poster="/smart_soil_monitor_4k_v3-poster.jpg" autoPlay muted loop playsInline aria-label="Smart Soil Monitor product film" />
       <div className="hero-shade" />
       <div className="hero-copy">
         <p className="eyebrow">Smart Soil Monitor</p>
@@ -795,7 +829,7 @@ export default function Page() {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const sel = [
       ".sec .kicker", ".sec .h2", ".sec .lede", ".fine", ".stats > div", ".tile", ".flow-step",
-      ".split > img", ".feat li", ".hl-card", ".hl-nav", ".spec > div", ".bar", ".closing-img",
+      ".split > img", ".feat li", ".spec > div", ".bar", ".closing-img",
       ".cta-row", ".sheet svg",
     ].join(",");
     const els = Array.from(document.querySelectorAll<HTMLElement>(sel));
@@ -1148,16 +1182,19 @@ body{background:#fff;overflow-x:hidden}
 .dark .lede b{color:#f5f5f7}
 .fine{margin:36px 0 0;font-size:14px;color:#86868b;line-height:1.5;max-width:720px}
 
-.hl-row{display:flex;gap:20px;overflow-x:auto;scroll-snap-type:x mandatory;padding:0 max(24px,calc((100vw - 1032px)/2)) 8px;scrollbar-width:none}
-.hl-row::-webkit-scrollbar{display:none}
-.hl-card{flex:0 0 min(86vw,880px);margin:0;scroll-snap-align:center;background:none;border:0;border-radius:0}
+.hl-pin{position:relative;background:#f5f5f7}
+.hl-sticky{position:sticky;top:44px;height:calc(100vh - 44px);height:calc(100svh - 44px);overflow:hidden;display:flex;flex-direction:column;justify-content:center;gap:clamp(18px,3vh,36px)}
+.hl-title{margin:0}
+.hl-track{display:flex;gap:24px;width:max-content;padding:0 max(24px,calc((100vw - 1032px)/2));will-change:transform}
+.hl-card{flex:0 0 auto;width:min(72vw,calc((100svh - 300px) * 16 / 9),820px);margin:0;background:none;border:0;border-radius:0}
 .hl-card img,.hl-card video{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border:0;border-radius:0;outline:0}
-.hl-card figcaption{padding:22px 4px 0;font-size:clamp(17px,1.5vw,21px);line-height:1.4;color:#6e6e73;font-weight:500}
+.hl-card figcaption{padding:18px 4px 0;font-size:clamp(15px,1.4vw,20px);line-height:1.4;color:#6e6e73;font-weight:500;max-width:720px}
 .hl-card b{color:#1d1d1f;font-weight:600}
-.hl-nav{display:flex;justify-content:flex-end;gap:14px;margin-top:22px}
-.hl-nav button{width:44px;height:44px;border-radius:50%;border:0;background:#e8e8ed;display:grid;place-items:center;cursor:pointer}
-.hl-nav button:hover{background:#dcdce1}
-.hl-nav svg{width:20px;height:20px;fill:none;stroke:#1d1d1f;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.hl-progress{height:3px;background:#dcdce1;border-radius:2px;overflow:hidden;max-width:240px}
+.hl-progress div{height:100%;background:#1d1d1f;transform:scaleX(0);transform-origin:left}
+.hl-static{height:auto!important;padding:96px 0}
+.hl-static .hl-sticky{position:static;height:auto;overflow:visible}
+.hl-static .hl-track{width:auto;overflow-x:auto;transform:none!important}
 
 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:24px;padding-top:8px}
 .stats div{display:flex;flex-direction:column;gap:6px;font-size:17px;color:#6e6e73;font-weight:500}
@@ -1251,7 +1288,7 @@ a:focus-visible,button:focus-visible{outline:2px solid #0071e3;outline-offset:3p
   .lede{margin-bottom:36px}
   .stats{gap:28px 16px}
   .bar{grid-template-columns:110px 1fr 62px;gap:10px;font-size:13px}
-  .hl-card{flex-basis:88vw}
+  .hl-card{width:min(84vw,calc((100svh - 330px) * 16 / 9))}
   .hl-card figcaption{font-size:16px}
   .headline{font-size:clamp(46px,14vw,64px)}
   .eyebrow{font-size:20px}
