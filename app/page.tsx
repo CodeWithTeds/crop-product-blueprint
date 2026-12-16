@@ -680,7 +680,7 @@ function Hero() {
   };
   return (
     <section id="overview" className="hero">
-      <video ref={videoRef} src="/hero-ssm-4k.mp4" poster="/hero-ssm-poster.jpg" autoPlay muted loop playsInline aria-label="Smart Soil Monitor product film" />
+      <video ref={videoRef} src="/hero-video4k.mp4" poster="/hero-video4k-poster.jpg" autoPlay muted loop playsInline aria-label="Smart Soil Monitor product film" />
       <div className="hero-shade" />
       <div className="hero-copy">
         <p className="eyebrow">Smart Soil Monitor</p>
