@@ -1,0 +1,2205 @@
+"use client";
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+
+/* ------------------------------------------------------------------ */
+/*  Sheet + data                                                       */
+/* ------------------------------------------------------------------ */
+
+const SHEET = { w: 841, h: 594 }; // A1 landscape, 1 user unit = 1 mm
+
+type Box = { x: number; y: number; w: number; h: number };
+
+const VIEWS: { id: string; label: string; box: Box }[] = [
+  { id: "sheet", label: "Sheet", box: { x: 0, y: 0, w: 841, h: 594 } },
+  { id: "front", label: "Front", box: { x: 14, y: 14, w: 236, h: 172 } },
+  { id: "side", label: "Side", box: { x: 250, y: 14, w: 186, h: 172 } },
+  { id: "rear", label: "Rear", box: { x: 436, y: 14, w: 252, h: 172 } },
+  { id: "exploded", label: "Exploded", box: { x: 14, y: 186, w: 674, h: 146 } },
+  { id: "internal", label: "Electronics", box: { x: 14, y: 332, w: 236, h: 198 } },
+  { id: "sensors", label: "Sensors", box: { x: 250, y: 332, w: 225, h: 198 } },
+  { id: "power", label: "Power", box: { x: 475, y: 332, w: 213, h: 198 } },
+  { id: "parts", label: "Parts", box: { x: 688, y: 12, w: 141, h: 570 } },
+];
+
+type Part = { n: number; name: string; spec: string; qty: string; cost: string };
+
+const PARTS: Part[] = [
+  { n: 1, name: "Plywood Enclosure", spec: "200×240×100 nom.; 12 ply body, 6 ply cover", qty: "1", cost: "3,000*" },
+  { n: 2, name: "ESP32 Development Board", spec: "Main microcontroller, on-board Wi-Fi", qty: "1", cost: "550" },
+  { n: 3, name: "DHT22 Sensor", spec: "Air temperature & relative humidity", qty: "1", cost: "380" },
+  { n: 4, name: "Capacitive Soil Moisture", spec: "DFRobot, analog output", qty: "1", cost: "670" },
+  { n: 5, name: "Soil pH/NPK Sensor", spec: "RS485 multi-parameter probe", qty: "1", cost: "2,291" },
+  { n: 6, name: "LDR Module", spec: "Light intensity detection", qty: "1", cost: "358" },
+  { n: 7, name: "Relay Module", spec: "Electrical switching (load TBD)", qty: "1", cost: "480" },
+  { n: 8, name: "5V Mini Solar Panel", spec: "Solar power source", qty: "1", cost: "387" },
+  { n: 9, name: "TP4056 Charging Module", spec: "Li-ion charger, single cell (1S)", qty: "1", cost: "392" },
+  { n: 10, name: "18650 Li-ion Battery", spec: "3.7 V nom.; 7.4 V config. TBV", qty: "TBV", cost: "425" },
+  { n: 11, name: "Battery Holder", spec: "18650 charge holder", qty: "1", cost: "31" },
+  { n: 12, name: "Protection Diode", spec: "Blocking diode, solar line", qty: "1", cost: "225" },
+  { n: 13, name: "GPS Module", spec: "Location monitoring", qty: "1", cost: "1,000" },
+  { n: 14, name: "Connecting Wires", spec: "Jumpers M–M, M–F, F–F", qty: "3 sets", cost: "543" },
+  { n: 15, name: "Screws & Mounting Bolts", spec: "Within enclosure materials", qty: "lot", cost: "*" },
+];
+
+/* ------------------------------------------------------------------ */
+/*  Shared drawing primitives                                          */
+/* ------------------------------------------------------------------ */
+
+const Hl = createContext<{ active: number | null; set: (n: number | null) => void }>({
+  active: null,
+  set: () => {},
+});
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+function wrap(s: string, max: number) {
+  const out: string[] = [];
+  let cur = "";
+  for (const w of s.split(" ")) {
+    if ((cur ? cur + " " + w : w).length > max) {
+      if (cur) out.push(cur);
+      cur = w;
+    } else cur = cur ? cur + " " + w : w;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/** Scaled placement. Strokes and text classes stay at sheet size via --sw. */
+function At({ x, y, s = 1, r = 0, children }: { x: number; y: number; s?: number; r?: number; children: ReactNode }) {
+  return (
+    <g
+      transform={`translate(${x} ${y})${r ? ` rotate(${r})` : ""} scale(${s})`}
+      style={{ "--sw": String(1 / s) } as CSSProperties}
+    >
+      {children}
+    </g>
+  );
+}
+
+/** Numbered balloon callout with a leader to (tx,ty). */
+function C({ n, x, y, tx, ty }: { n: number; x: number; y: number; tx: number; ty: number }) {
+  const { active, set } = useContext(Hl);
+  const r = 2.6;
+  const dx = tx - x;
+  const dy = ty - y;
+  const d = Math.hypot(dx, dy) || 1;
+  return (
+    <g
+      className={`lyr-callout co${active === n ? " on" : ""}`}
+      onMouseEnter={() => set(n)}
+      onMouseLeave={() => set(null)}
+    >
+      <line x1={x + (dx / d) * r} y1={y + (dy / d) * r} x2={tx} y2={ty} className="t ld" />
+      <circle cx={tx} cy={ty} r={0.5} className="dot" />
+      <circle cx={x} cy={y} r={r} className="cc" />
+      <text x={x} y={y + 0.8} className="cn">
+        {pad2(n)}
+      </text>
+    </g>
+  );
+}
+
+/** Horizontal dimension. y = feature edge, at = dimension-line position. */
+function DH({ x1, x2, y, y2, at, label }: { x1: number; x2: number; y: number; y2?: number; at: number; label: string }) {
+  const ya = y;
+  const yb = y2 ?? y;
+  const sa = at > ya ? 1 : -1;
+  const sb = at > yb ? 1 : -1;
+  return (
+    <g className="lyr-dim">
+      <line x1={x1} y1={ya + sa * 0.8} x2={x1} y2={at + sa * 1.4} className="t" />
+      <line x1={x2} y1={yb + sb * 0.8} x2={x2} y2={at + sb * 1.4} className="t" />
+      <line x1={x1} y1={at} x2={x2} y2={at} className="t" markerStart="url(#ar)" markerEnd="url(#ar)" />
+      <text x={(x1 + x2) / 2} y={at - 0.8} className="dt">
+        {label}
+      </text>
+    </g>
+  );
+}
+
+/** Vertical dimension. x = feature edge, at = dimension-line position. */
+function DV({ y1, y2, x, x2, at, label }: { y1: number; y2: number; x: number; x2?: number; at: number; label: string }) {
+  const xa = x;
+  const xb = x2 ?? x;
+  const sa = at > xa ? 1 : -1;
+  const sb = at > xb ? 1 : -1;
+  return (
+    <g className="lyr-dim">
+      <line x1={xa + sa * 0.8} y1={y1} x2={at + sa * 1.4} y2={y1} className="t" />
+      <line x1={xb + sb * 0.8} y1={y2} x2={at + sb * 1.4} y2={y2} className="t" />
+      <line x1={at} y1={y1} x2={at} y2={y2} className="t" markerStart="url(#ar)" markerEnd="url(#ar)" />
+      <text transform={`translate(${at - 0.8} ${(y1 + y2) / 2}) rotate(-90)`} className="dt">
+        {label}
+      </text>
+    </g>
+  );
+}
+
+/** Plain annotation with optional arrow leader. */
+function N({
+  x,
+  y,
+  lines,
+  tx,
+  ty,
+  a = "start",
+  fs = "nt",
+}: {
+  x: number;
+  y: number;
+  lines: string[];
+  tx?: number;
+  ty?: number;
+  a?: "start" | "middle" | "end";
+  fs?: string;
+}) {
+  const lh = fs === "nts" ? 1.9 : 2.3;
+  return (
+    <g className="lyr-note">
+      {tx !== undefined && ty !== undefined && (
+        <line x1={x + (a === "end" ? 0.8 : a === "start" ? -0.8 : 0)} y1={y - 0.6} x2={tx} y2={ty} className="t" markerEnd="url(#ar)" />
+      )}
+      <text x={x} y={y} className={fs} textAnchor={a}>
+        {lines.map((l, i) => (
+          <tspan key={i} x={x} dy={i === 0 ? 0 : lh}>
+            {l}
+          </tspan>
+        ))}
+      </text>
+    </g>
+  );
+}
+
+/** View title: ① TITLE / scale. */
+function VT({ x, y, n, t, s }: { x: number; y: number; n: string; t: string; s: string }) {
+  const w = t.length * 3.4 * 0.6;
+  const x0 = x - w / 2;
+  return (
+    <g>
+      <circle cx={x0 - 4.2} cy={y - 1.1} r={2.7} className="m wf" />
+      <text x={x0 - 4.2} y={y - 0.1} className="vn">
+        {n}
+      </text>
+      <text x={x0} y={y} className="vt">
+        {t}
+      </text>
+      <line x1={x0} y1={y + 1.2} x2={x0 + w} y2={y + 1.2} className="k" />
+      <line x1={x0} y1={y + 1.9} x2={x0 + w} y2={y + 1.9} className="t" />
+      <text x={x} y={y + 4.6} className="vs">
+        {s}
+      </text>
+    </g>
+  );
+}
+
+function Screw({ x, y, r = 1.3 }: { x: number; y: number; r?: number }) {
+  const q = r * 0.55;
+  return (
+    <g>
+      <circle cx={x} cy={y} r={r} className="m wf" />
+      <line x1={x - q} y1={y} x2={x + q} y2={y} className="t" />
+      <line x1={x} y1={y - q} x2={x} y2={y + q} className="t" />
+    </g>
+  );
+}
+
+function Leaf({ x, y, s = 1 }: { x: number; y: number; s?: number }) {
+  return (
+    <g transform={`translate(${x} ${y}) scale(${s})`} style={{ "--sw": String(1 / s) } as CSSProperties}>
+      <path d="M0,5 C0,2 0,0 0.4,-2" className="m" />
+      <path d="M0.2,0.6 C-0.6,-2.6 -3.6,-3.6 -5.6,-3 C-4.8,-0.4 -2.4,1.2 0.2,0.6 Z" className="m wf" />
+      <path d="M0.2,0.6 C-1.8,-0.6 -3.4,-1.6 -4.6,-2.6" className="t" />
+      <path d="M0.4,-2 C1.2,-5.6 4.6,-7 7,-6.4 C6.2,-3 3.2,-1.2 0.4,-2 Z" className="m wf" />
+      <path d="M0.4,-2 C2.4,-3.4 4,-4.6 5.8,-5.8" className="t" />
+      <line x1={-4} y1={5} x2={4} y2={5} className="m" />
+    </g>
+  );
+}
+
+function Grommet({ x, y, dir = 1, len = 8 }: { x: number; y: number; dir?: 1 | -1; len?: number }) {
+  // dir 1: exits downward from y, -1: exits upward
+  const f = dir;
+  const yb = y + f * 2.5;
+  const ye = yb + f * len;
+  return (
+    <g>
+      <rect x={x - 3} y={Math.min(y, yb)} width={6} height={2.5} rx={0.5} className="m wf" />
+      <line x1={x - 1.1} y1={yb} x2={x - 1.1} y2={ye} className="m" />
+      <line x1={x + 1.1} y1={yb} x2={x + 1.1} y2={ye} className="m" />
+      <path d={`M${x - 1.1},${ye} q0.55,${f * 0.9} 1.1,0 t1.1,0`} className="m" />
+    </g>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Component artwork — drawn in real millimetres, origin top-left    */
+/* ------------------------------------------------------------------ */
+
+function ESP32Board({ label = true }: { label?: boolean }) {
+  const pins = Array.from({ length: 15 }, (_, i) => 9 + i * 2.54);
+  return (
+    <g>
+      <rect x={0} y={0} width={55} height={28} rx={1.2} className="k wf" />
+      {pins.map((x, i) => (
+        <g key={i}>
+          <rect x={x - 0.8} y={0.9} width={1.6} height={1.6} className="t" />
+          <circle cx={x} cy={1.7} r={0.42} className="t" />
+          <rect x={x - 0.8} y={25.5} width={1.6} height={1.6} className="t" />
+          <circle cx={x} cy={26.3} r={0.42} className="t" />
+        </g>
+      ))}
+      <rect x={36} y={4.5} width={19.6} height={19} className="m wf" />
+      <rect x={37.4} y={6} width={11} height={16} rx={0.4} className="t" />
+      <path d="M50,6.8 h3.6 v2 h-3 v2 h3 v2 h-3 v2 h3 v2 h-3 v2 h3.6" className="t" />
+      <rect x={-1.4} y={10.5} width={6.4} height={7} rx={0.4} className="m wf" />
+      <rect x={7.5} y={4.4} width={3.2} height={3.2} className="t" />
+      <circle cx={9.1} cy={6} r={0.9} className="t" />
+      <rect x={7.5} y={20.4} width={3.2} height={3.2} className="t" />
+      <circle cx={9.1} cy={22} r={0.9} className="t" />
+      <rect x={16} y={10} width={6} height={8} className="t" />
+      <rect x={25.5} y={10.5} width={4.5} height={7} className="t" />
+      {label && (
+        <text x={42.9} y={15.1} className="pl">
+          ESP32
+        </text>
+      )}
+    </g>
+  );
+}
+
+function DHT22Part() {
+  return (
+    <g>
+      <rect x={0} y={0} width={15.1} height={25} rx={0.8} className="k wf" />
+      <circle cx={7.55} cy={2.8} r={1.4} className="m" />
+      {Array.from({ length: 6 }, (_, r) =>
+        [2, 6, 10].map((x) => <rect key={`${r}-${x}`} x={x} y={6.4 + r * 2.5} width={3.1} height={1.2} rx={0.3} className="t" />),
+      )}
+      <line x1={0} y1={22.4} x2={15.1} y2={22.4} className="t" />
+      {[0, 1, 2, 3].map((i) => (
+        <line key={i} x1={3.74 + i * 2.54} y1={25} x2={3.74 + i * 2.54} y2={32} className="m" />
+      ))}
+    </g>
+  );
+}
+
+function MoisturePart() {
+  return (
+    <g>
+      <path d="M0,0 H23 V86 L11.5,98 L0,86 Z" className="k wf" />
+      <rect x={6.5} y={-4.5} width={10} height={6} rx={0.5} className="m wf" />
+      {[0, 1, 2].map((i) => (
+        <line key={i} x1={9 + i * 2.5} y1={-4.5} x2={9 + i * 2.5} y2={-8} className="t" />
+      ))}
+      <rect x={3.5} y={6} width={6.5} height={5} className="t" />
+      <rect x={13} y={6.5} width={3.4} height={1.6} className="t" />
+      <rect x={13} y={9.6} width={3.4} height={1.6} className="t" />
+      <rect x={17.6} y={6.5} width={1.8} height={4.7} className="t" />
+      <circle cx={11.5} cy={17} r={1.6} className="t" />
+      <line x1={0} y1={25} x2={23} y2={25} className="t hid" />
+      <path d="M4,31 H19 V81 L11.5,89 L4,81 Z" className="t sense" />
+    </g>
+  );
+}
+
+function NPKPart() {
+  return (
+    <g>
+      <line x1={15} y1={-6} x2={15} y2={-18} className="m" />
+      <line x1={19} y1={-6} x2={19} y2={-18} className="m" />
+      <path d="M15,-18 q0.5,-0.9 1,0 t1,0 t1,0 t1,0" className="m" />
+      <rect x={11} y={-6} width={12} height={6} rx={0.6} className="m wf" />
+      <rect x={0} y={0} width={34} height={46} rx={3} className="k wf" />
+      <line x1={0} y1={38} x2={34} y2={38} className="t" />
+      <line x1={3} y1={4} x2={31} y2={4} className="t" />
+      {[7, 17, 27].map((x) => (
+        <g key={x}>
+          <path d={`M${x - 2.5},46 V108 L${x},114 L${x + 2.5},108 V46`} className="m wf" />
+          <line x1={x} y1={47} x2={x} y2={112} className="t ctr" />
+        </g>
+      ))}
+      <text x={17} y={22} className="pl">
+        pH/NPK
+      </text>
+      <text x={17} y={27} className="pl">
+        RS485
+      </text>
+    </g>
+  );
+}
+
+function LDRPart() {
+  return (
+    <g>
+      <rect x={0} y={0} width={32} height={14} rx={0.8} className="k wf" />
+      <rect x={0} y={1.9} width={2.5} height={10.2} className="t" />
+      {[3.19, 5.73, 8.27, 10.81].map((y) => (
+        <line key={y} x1={0} y1={y} x2={-5} y2={y} className="m" />
+      ))}
+      <rect x={5} y={3} width={6.6} height={7.4} className="t" />
+      <circle cx={8.3} cy={6.7} r={2.1} className="t" />
+      <line x1={7.1} y1={6.7} x2={9.5} y2={6.7} className="t" />
+      <circle cx={15} cy={7} r={1.5} className="t" />
+      <rect x={18.5} y={4.6} width={4} height={4.8} className="t" />
+      <circle cx={28.4} cy={7} r={2.7} className="m wf" />
+      <path d="M26.6,5.8 h3.6 v0.8 h-3.6 v0.8 h3.6 v0.8 h-3.6 v0.8 h3.6" className="t" />
+    </g>
+  );
+}
+
+function RelayPart() {
+  return (
+    <g>
+      <rect x={0} y={0} width={50} height={26} rx={0.8} className="k wf" />
+      {[
+        [2.6, 2.6],
+        [2.6, 23.4],
+        [36, 2.6],
+        [36, 23.4],
+      ].map(([x, y]) => (
+        <circle key={`${x}-${y}`} cx={x} cy={y} r={1.4} className="t" />
+      ))}
+      <rect x={0} y={9.2} width={2.5} height={7.6} className="t" />
+      {[10.46, 13, 15.54].map((y) => (
+        <line key={y} x1={0} y1={y} x2={-5} y2={y} className="m" />
+      ))}
+      <rect x={6} y={11} width={4.5} height={4} className="t" />
+      <rect x={14} y={5} width={19} height={15.5} rx={0.5} className="m wf" />
+      <text x={23.5} y={14} className="pl">
+        RELAY
+      </text>
+      <rect x={39} y={2.5} width={10} height={21} className="m wf" />
+      {[6.5, 13, 19.5].map((y) => (
+        <g key={y}>
+          <circle cx={44} cy={y} r={2.1} className="t" />
+          <line x1={42.8} y1={y - 1.2} x2={45.2} y2={y + 1.2} className="t" />
+        </g>
+      ))}
+    </g>
+  );
+}
+
+function GPSPart() {
+  return (
+    <g>
+      <rect x={0} y={0} width={36} height={25} rx={0.8} className="k wf" />
+      {[
+        [2.5, 2.5],
+        [33.5, 2.5],
+        [2.5, 22.5],
+        [33.5, 22.5],
+      ].map(([x, y]) => (
+        <circle key={`${x}-${y}`} cx={x} cy={y} r={1.4} className="t" />
+      ))}
+      <rect x={9} y={4.5} width={16} height={12.4} rx={0.4} className="m wf" />
+      <text x={17} y={11.8} className="pl">
+        GPS
+      </text>
+      <circle cx={30} cy={9} r={3.2} className="t" />
+      <rect x={28.8} y={15.2} width={2.6} height={2.6} className="t" />
+      <circle cx={30.1} cy={16.5} r={0.7} className="t" />
+      <rect x={3} y={9} width={4} height={3.2} className="t" />
+      <rect x={11.9} y={21.6} width={10.2} height={3.4} className="t" />
+      {[13.19, 15.73, 18.27, 20.81].map((x) => (
+        <line key={x} x1={x} y1={25} x2={x} y2={30} className="m" />
+      ))}
+    </g>
+  );
+}
+
+function PatchAntenna() {
+  return (
+    <g>
+      <rect x={0} y={0} width={25} height={25} rx={0.6} className="k wf" />
+      <rect x={3} y={3} width={19} height={19} className="m" />
+      <circle cx={11} cy={11} r={0.9} className="t" />
+    </g>
+  );
+}
+
+function TP4056Part({ labels = false }: { labels?: boolean }) {
+  const pads: [number, number, string][] = [
+    [0.6, 0.8, "IN+"],
+    [0.6, 14.2, "IN−"],
+    [23.2, 0.8, "OUT+"],
+    [23.2, 5.2, "B+"],
+    [23.2, 9.8, "B−"],
+    [23.2, 14.2, "OUT−"],
+  ];
+  return (
+    <g>
+      <rect x={0} y={0} width={26} height={17} rx={0.6} className="k wf" />
+      <rect x={-1.2} y={4.5} width={5.6} height={8} rx={0.4} className="m wf" />
+      {pads.map(([x, y, t]) => (
+        <g key={t}>
+          <rect x={x} y={y} width={2.2} height={2} className="t" />
+          {labels && (
+            <text x={x < 10 ? x - 1 : x + 3.4} y={y + 1.6} className="pin" textAnchor={x < 10 ? "end" : "start"}>
+              {t}
+            </text>
+          )}
+        </g>
+      ))}
+      <rect x={7.5} y={5.5} width={4.4} height={5.6} className="t" />
+      {[0, 1, 2, 3].map((i) => (
+        <g key={i}>
+          <line x1={7.5} y1={6.3 + i * 1.3} x2={6.7} y2={6.3 + i * 1.3} className="t" />
+          <line x1={11.9} y1={6.3 + i * 1.3} x2={12.7} y2={6.3 + i * 1.3} className="t" />
+        </g>
+      ))}
+      <rect x={15} y={4.6} width={3.4} height={3} className="t" />
+      <rect x={15} y={9.6} width={3.6} height={3.2} className="t" />
+      <rect x={9} y={13} width={2.4} height={1.2} className="t" />
+      <rect x={13} y={13} width={2.4} height={1.2} className="t" />
+    </g>
+  );
+}
+
+function HolderPart() {
+  return (
+    <g>
+      <rect x={0} y={0} width={77} height={21} rx={1} className="k wf" />
+      <rect x={2.2} y={1.5} width={72.6} height={18} className="t" />
+      <path d="M2.2,6 l1.2,1.5 l-1.2,1.5 l1.2,1.5 l-1.2,1.5 l1.2,1.5 l-1.2,1.5" className="t" />
+      <line x1={74} y1={6} x2={74} y2={15} className="m" />
+      <line x1={0} y1={7.5} x2={-6} y2={7.5} className="m" />
+      <line x1={0} y1={13.5} x2={-6} y2={13.5} className="m" />
+    </g>
+  );
+}
+
+function CellPart({ label = true }: { label?: boolean }) {
+  return (
+    <g>
+      <rect x={0} y={0} width={65} height={18} rx={1.6} className="m wf" />
+      <rect x={65} y={5.5} width={1.6} height={7} rx={0.4} className="m wf" />
+      <line x1={4} y1={0.6} x2={4} y2={17.4} className="t" />
+      {label && (
+        <>
+          <text x={32} y={10.4} className="pl">
+            18650 Li-ion
+          </text>
+          <text x={61} y={10.4} className="pl">
+            +
+          </text>
+        </>
+      )}
+    </g>
+  );
+}
+
+function DiodePart() {
+  return (
+    <g>
+      <line x1={-10} y1={0} x2={0} y2={0} className="m" />
+      <rect x={0} y={-1.35} width={5.2} height={2.7} rx={0.6} className="k wf" />
+      <rect x={3.9} y={-1.35} width={0.9} height={2.7} className="band" />
+      <line x1={5.2} y1={0} x2={15.2} y2={0} className="m" />
+    </g>
+  );
+}
+
+function SolarFace({ cols = 6, rows = 4 }: { cols?: number; rows?: number }) {
+  const cw = 104 / cols;
+  const ch = 64 / rows;
+  return (
+    <g>
+      <rect x={0} y={0} width={110} height={70} rx={1} className="k wf" />
+      <rect x={3} y={3} width={104} height={64} className="t" />
+      {Array.from({ length: cols - 1 }, (_, i) => (
+        <line key={`c${i}`} x1={3 + cw * (i + 1)} y1={3} x2={3 + cw * (i + 1)} y2={67} className="t" />
+      ))}
+      {Array.from({ length: rows - 1 }, (_, i) => (
+        <line key={`r${i}`} x1={3} y1={3 + ch * (i + 1)} x2={107} y2={3 + ch * (i + 1)} className="t" />
+      ))}
+      {Array.from({ length: rows }, (_, i) => (
+        <line key={`b${i}`} x1={3} y1={3 + ch * (i + 0.5)} x2={107} y2={3 + ch * (i + 0.5)} className="t fine" />
+      ))}
+    </g>
+  );
+}
+
+function ScrewSide({ len = 24 }: { len?: number }) {
+  const threads = Math.floor((len - 6) / 1.5);
+  return (
+    <g>
+      <path d="M0,-3.6 H2.4 Q3.4,-3.6 3.4,-2.6 V2.6 Q3.4,3.6 2.4,3.6 H0 Z" className="k wf" />
+      <path d={`M3.4,-1.8 H${3.4 + len - 2.6} L${3.4 + len},0 L${3.4 + len - 2.6},1.8 H3.4`} className="m wf" />
+      {Array.from({ length: threads }, (_, i) => (
+        <line key={i} x1={7 + i * 1.5} y1={-1.8} x2={7.8 + i * 1.5} y2={1.8} className="t" />
+      ))}
+    </g>
+  );
+}
+
+function Jumper({ x1, y1, x2, y2, bend = 10 }: { x1: number; y1: number; x2: number; y2: number; bend?: number }) {
+  return (
+    <g>
+      <path d={`M${x1 + 6},${y1} C${x1 + 6 + bend},${y1} ${x2 - 6 - bend},${y2} ${x2 - 6},${y2}`} className="m" />
+      <rect x={x1} y={y1 - 1.25} width={6} height={2.5} className="m wf" />
+      <rect x={x2 - 6} y={y2 - 1.25} width={6} height={2.5} className="m wf" />
+    </g>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  View 1 — Front elevation (scale 1:2.5)                             */
+/* ------------------------------------------------------------------ */
+
+/** Front cover artwork in front-view coordinates (enclosure 70..150 × 45..141). */
+function FrontFace() {
+  return (
+    <g>
+      <rect x={70} y={45} width={80} height={96} className="k wf" />
+      <rect x={70.8} y={45.8} width={78.4} height={94.4} rx={1} className="t" />
+      {[
+        [72.4, 47.4],
+        [147.6, 47.4],
+        [72.4, 138.6],
+        [147.6, 138.6],
+      ].map(([x, y]) => (
+        <Screw key={`${x}-${y}`} x={x} y={y} r={1.2} />
+      ))}
+      <Leaf x={82} y={57.2} s={0.72} />
+      <text x={88.6} y={57.6} className="eng">
+        SMART SOIL MONITOR
+      </text>
+      <line x1={88.6} y1={59.6} x2={141} y2={59.6} className="t" />
+      <text x={88.6} y={62.6} className="eng3">
+        SOIL · AIR · LIGHT · LOCATION
+      </text>
+      {/* DHT22 air vent */}
+      <rect x={75.5} y={73.5} width={8} height={12} rx={0.6} className="m" />
+      {[0, 1, 2, 3, 4].map((i) => (
+        <rect key={i} x={77} y={75.3 + i * 2} width={5} height={0.9} rx={0.45} className="t" />
+      ))}
+      <text x={79.5} y={88.4} className="eng3" textAnchor="middle">
+        T / RH
+      </text>
+      {/* LDR aperture */}
+      <circle cx={139.6} cy={73.4} r={2.2} className="m" />
+      <circle cx={139.6} cy={73.4} r={1.3} className="t hid" />
+      <text x={139.6} y={78.4} className="eng3" textAnchor="middle">
+        LIGHT
+      </text>
+      {/* ventilation slots */}
+      {[0, 1, 2, 3, 4, 5].map((i) => (
+        <rect key={i} x={96} y={115 + i * 2.4} width={28} height={1.1} rx={0.55} className="t" />
+      ))}
+      <text x={110} y={131.2} className="eng3" textAnchor="middle">
+        VENT
+      </text>
+      <text x={82} y={139.2} className="eng3" textAnchor="middle">
+        A
+      </text>
+      <text x={98} y={139.2} className="eng3" textAnchor="middle">
+        B
+      </text>
+    </g>
+  );
+}
+
+function FrontView() {
+  const cut = 115.6;
+  return (
+    <g transform="translate(15 15)">
+      <line x1={110} y1={20} x2={110} y2={150} className="t ctr" />
+      <line x1={62} y1={93} x2={158} y2={93} className="t ctr" />
+
+      {/* solar panel, foreshortened by tilt */}
+      <rect x={92} y={30} width={3} height={15} className="m wf" />
+      <rect x={125} y={30} width={3} height={15} className="m wf" />
+      <rect x={88} y={16} width={44} height={14} rx={0.4} className="k wf" />
+      <rect x={89.2} y={16.8} width={41.6} height={12.4} className="t" />
+      {Array.from({ length: 5 }, (_, i) => (
+        <line key={i} x1={89.2 + (41.6 / 6) * (i + 1)} y1={16.8} x2={89.2 + (41.6 / 6) * (i + 1)} y2={29.2} className="t" />
+      ))}
+      {Array.from({ length: 3 }, (_, i) => (
+        <line key={i} x1={89.2} y1={16.8 + 3.1 * (i + 1)} x2={130.8} y2={16.8 + 3.1 * (i + 1)} className="t" />
+      ))}
+
+      <FrontFace />
+
+      {/* top-rear entries */}
+      <path d="M132,23 C138,23 144,30 144,40" className="m" />
+      <rect x={141} y={42.5} width={6} height={2.5} rx={0.5} className="m wf" />
+      <line x1={144} y1={40} x2={144} y2={42.5} className="m" />
+      <Grommet x={138} y={45} dir={-1} len={6} />
+      <text x={138} y={33.6} className="lb" textAnchor="middle">
+        C
+      </text>
+      <text x={148.6} y={39.6} className="lb">
+        S
+      </text>
+      {/* bottom entries */}
+      <Grommet x={82} y={141} len={8} />
+      <Grommet x={98} y={141} len={8} />
+      <text x={82} y={156} className="lb" textAnchor="middle">
+        A
+      </text>
+      <text x={98} y={156} className="lb" textAnchor="middle">
+        B
+      </text>
+
+      {/* cutting plane A–A */}
+      <g className="lyr-note">
+        <line x1={cut} y1={3} x2={cut} y2={9} className="cut" />
+        <line x1={cut} y1={146} x2={cut} y2={152} className="cut" />
+        <line x1={cut} y1={3} x2={cut - 5} y2={3} className="m" markerEnd="url(#arf)" />
+        <line x1={cut} y1={152} x2={cut - 5} y2={152} className="m" markerEnd="url(#arf)" />
+        <text x={cut + 2} y={4.2} className="lb">
+          A
+        </text>
+        <text x={cut + 2} y={153.2} className="lb">
+          A
+        </text>
+      </g>
+
+      <N
+        x={4}
+        y={33}
+        fs="nts"
+        lines={["CABLE ENTRIES (GROMMETED,", "ENCLOSURE MATERIALS):", "A  SOIL MOISTURE — 04", "B  pH/NPK RS485 — 05", "C  RELAY LOAD (TOP-REAR) — 07", "S  SOLAR LEAD (TOP-REAR) — 08", "SERVICE ACCESS: REMOVE COVER"]}
+      />
+
+      <DH x1={70} x2={150} y={141} at={160} label="200" />
+      <DV y1={45} y2={141} x={150} at={159} label="240" />
+      <DV y1={16} y2={141} x={132} at={167} label="≈312 O/A" />
+      <DH x1={88} x2={132} y={16} at={11} label="≈110 PANEL (VERIFY)" />
+
+      <C n={8} x={62} y={22} tx={89} ty={24} />
+      <C n={3} x={58} y={79.5} tx={75.5} ty={79.5} />
+      <C n={1} x={58} y={106} tx={70} ty={106} />
+      <C n={15} x={58} y={132} tx={71.6} ty={137.8} />
+      <C n={14} x={66} y={152} tx={80.9} ty={149} />
+      <C n={6} x={180} y={73.4} tx={141.8} ty={73.4} />
+      <C n={14} x={180} y={30} tx={145.2} ty={36} />
+
+      <VT x={110} y={166} n="1" t="FRONT ELEVATION" s="SCALE 1 : 2.5  ·  DIMENSIONS NOMINAL (mm)" />
+    </g>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  View 2 — Side elevation, Section A–A                               */
+/* ------------------------------------------------------------------ */
+
+function SideView() {
+  return (
+    <g transform="translate(250 15)">
+      <line x1={58} y1={93} x2={114} y2={93} className="t ctr" />
+
+      {/* panel + supports */}
+      <rect x={106} y={16} width={1.4} height={56} className="m wf" />
+      <rect x={85.4} y={27.6} width={1.2} height={17.4} className="m wf" />
+      <polygon points="106,16 81.8,30 82.4,31.04 106.6,17.04" className="k wf" />
+      <line x1={88} y1={16} x2={106} y2={16} className="t hid lyr-dim" />
+      <path d="M96,16 A10,10 0 0 0 97.36,21" className="t lyr-dim" />
+      <text x={90.6} y={20.2} className="dt lyr-dim">
+        ≈30°
+      </text>
+      <g transform="translate(107.4 58)">
+        <rect x={0} y={-1.2} width={1.6} height={2.4} className="m wf" />
+      </g>
+      <g transform="translate(107.4 66)">
+        <rect x={0} y={-1.2} width={1.6} height={2.4} className="m wf" />
+      </g>
+      <path d="M99.5,21.4 C100,30 100,38 100,45" className="m" />
+
+      {/* sectioned plywood */}
+      <rect x={63.6} y={45} width={2.4} height={96} className="k hatch" />
+      <rect x={66} y={45} width={40} height={4.8} className="k hatch" />
+      <rect x={66} y={136.2} width={40} height={4.8} className="k hatch" />
+      <rect x={101.2} y={49.8} width={4.8} height={86.4} className="k hatch" />
+      <rect x={98.9} y={52} width={2.3} height={82} className="m hatch2" />
+      <rect x={99} y={45} width={2} height={4.8} className="wf" />
+      <line x1={99} y1={45} x2={99} y2={49.8} className="t" />
+      <line x1={101} y1={45} x2={101} y2={49.8} className="t" />
+      {/* cover screws (hidden) */}
+      <rect x={63.6} y={46.7} width={10} height={1.4} className="t hid" />
+      <rect x={63.6} y={137.9} width={10} height={1.4} className="t hid" />
+
+      {/* ESP32 — cut */}
+      <rect x={92.2} y={85} width={0.8} height={11.2} className="k wf" />
+      <rect x={93} y={85.6} width={5.9} height={1} className="m" />
+      <rect x={93} y={94.6} width={5.9} height={1} className="m" />
+      <rect x={90.4} y={87} width={1.8} height={6.6} className="m wf" />
+      {/* GPS + antenna — beyond */}
+      <rect x={92.2} y={53.8} width={0.8} height={10} className="t wf" />
+      <rect x={93} y={54.6} width={5.9} height={0.8} className="t" />
+      <rect x={93} y={62.2} width={5.9} height={0.8} className="t" />
+      <rect x={90.6} y={56} width={1.6} height={5.4} className="t wf" />
+      {/* DHT22 — beyond */}
+      <rect x={95.7} y={74.6} width={3.1} height={10} rx={0.4} className="t wf" />
+      {/* battery holder + cell — cut */}
+      <path d="M90.8,126.6 H98.9 V135 H90.8 V134.2 H97.7 V127.4 H90.8 Z" className="k wf" />
+      <circle cx={94} cy={130.8} r={3.4} className="k hatch2" />
+      {/* sensor cable routing */}
+      <path d="M84,136.2 C84,128 88,122 92,119.5" className="t hid" />
+      <rect x={92} y={117} width={4.2} height={4.4} className="t wf" />
+      <line x1={83} y1={141} x2={83} y2={150} className="m" />
+      <line x1={85.2} y1={141} x2={85.2} y2={150} className="m" />
+      <path d="M83,150 q0.55,0.9 1.1,0 t1.1,0" className="m" />
+
+      <DH x1={66} x2={106} y={141} at={157} label="100" />
+      <DV y1={45} y2={141} x={106} at={117} label="240" />
+      <N x={44} y={41} lines={["COVER 6 PLY"]} tx={64.4} ty={47} fs="nts" />
+      <N x={112} y={152} lines={["WALL 12 PLY (TYP.)"]} tx={103.6} ty={138} fs="nts" />
+      <N x={44} y={112} lines={["USB ACCESS VIA", "REMOVABLE COVER"]} fs="nts" />
+      <N x={44} y={148} lines={["SENSOR CABLES", "A / B"]} tx={82.6} ty={147} fs="nts" />
+      <N x={112} y={42} lines={["SOLAR LEAD →", "TOP-REAR ENTRY"]} fs="nts" />
+
+      <C n={13} x={36} y={58} tx={90.6} ty={58} />
+      <C n={3} x={36} y={79} tx={95.7} ty={79} />
+      <C n={2} x={36} y={90} tx={90.4} ty={90} />
+      <C n={10} x={36} y={124} tx={91} ty={129.4} />
+      <C n={11} x={36} y={134} tx={90.8} ty={134.6} />
+      <C n={8} x={128} y={22} tx={104} ty={17.6} />
+      <C n={15} x={128} y={62} tx={109} ty={58} />
+      <C n={1} x={128} y={100} tx={106} ty={100} />
+
+      <VT x={90} y={166} n="2" t="SIDE ELEVATION — SECTION A–A" s="SCALE 1 : 2.5  ·  INTERNAL HEIGHTS CONCEPTUAL" />
+    </g>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  View 3 — Rear elevation                                            */
+/* ------------------------------------------------------------------ */
+
+function RearView() {
+  const screws: [number, number][] = [
+    ...[52, 72, 93, 114, 134].flatMap((y) => [
+      [92.4, y] as [number, number],
+      [167.6, y] as [number, number],
+    ]),
+    [106, 47.4],
+    [154, 47.4],
+    [106, 138.6],
+    [154, 138.6],
+  ];
+  return (
+    <g transform="translate(435 15)">
+      <line x1={130} y1={20} x2={130} y2={158} className="t ctr" />
+      <line x1={82} y1={93} x2={178} y2={93} className="t ctr" />
+
+      {/* panel seen from behind */}
+      <rect x={108} y={16} width={44} height={14} rx={0.4} className="k wf" />
+      <rect x={110} y={17.6} width={40} height={10.8} className="t hid" />
+      <rect x={125} y={19} width={10} height={6} rx={0.6} className="m wf" />
+      <path d="M125,22 C112,22 96,30 96,40" className="m" />
+
+      <rect x={90} y={45} width={80} height={96} className="k wf" />
+      <rect x={94.8} y={49.8} width={70.4} height={86.4} className="t hid" />
+
+      {/* panel brackets */}
+      <rect x={112} y={18} width={3} height={54} className="m wf" />
+      <rect x={145} y={18} width={3} height={54} className="m wf" />
+      {[58, 66].flatMap((y) => [
+        <Screw key={`a${y}`} x={113.5} y={y} r={1} />,
+        <Screw key={`b${y}`} x={146.5} y={y} r={1} />,
+      ])}
+
+      {/* mounting tabs */}
+      <path d="M122,53 V36 Q122,33 125,33 H135 Q138,33 138,36 V53 Z" className="k wf" />
+      <rect x={126.5} y={35.5} width={7} height={5} rx={2.5} className="m" />
+      <path d="M122,133 V150 Q122,153 125,153 H135 Q138,153 138,150 V133 Z" className="k wf" />
+      <rect x={126.5} y={145.5} width={7} height={5} rx={2.5} className="m" />
+      {[
+        [125, 49],
+        [135, 49],
+        [125, 137],
+        [135, 137],
+      ].map(([x, y]) => (
+        <Screw key={`t${x}-${y}`} x={x} y={y} r={1} />
+      ))}
+      {screws.map(([x, y]) => (
+        <Screw key={`${x}-${y}`} x={x} y={y} r={1} />
+      ))}
+
+      <rect x={93} y={42.5} width={6} height={2.5} rx={0.5} className="m wf" />
+      <Grommet x={102} y={45} dir={-1} len={6} />
+      <Grommet x={158} y={141} len={8} />
+      <Grommet x={142} y={141} len={8} />
+      <text x={102} y={33.6} className="lb" textAnchor="middle">
+        C
+      </text>
+      <text x={90.6} y={39.6} className="lb" textAnchor="end">
+        S
+      </text>
+      <text x={158} y={156} className="lb" textAnchor="middle">
+        A
+      </text>
+      <text x={142} y={156} className="lb" textAnchor="middle">
+        B
+      </text>
+
+      <DH x1={90} x2={170} y={141} at={162} label="200" />
+      <DV y1={38} y2={148} x={122} at={80} label="275 SLOT CTRS (CONCEPTUAL)" />
+      <DH x1={113.5} x2={146.5} y={18} at={10} label="82.5 BRACKET CTRS" />
+
+      <N
+        x={4}
+        y={60}
+        fs="nts"
+        lines={["MOUNTING: POST OR WALL", "VIA TOP & BOTTOM TABS,", "SLOTTED Ø6×10 (CONCEPTUAL)", " ", "REAR PANEL SCREWED TO", "BUTT-JOINTED 12 PLY CARCASS;", "HIDDEN EDGES DASHED", " ", "FINISH: SANDED + PAINTED.", "NOT SEALED — NO IP RATING", "IS CLAIMED. SHELTER FROM", "DIRECT RAIN."]}
+      />
+
+      <C n={8} x={190} y={22} tx={152} ty={22} />
+      <C n={15} x={190} y={66} tx={147.5} ty={66} />
+      <C n={15} x={190} y={93} tx={168.6} ty={93} />
+      <C n={1} x={190} y={118} tx={170} ty={118} />
+      <C n={14} x={190} y={148} tx={159.1} ty={148} />
+
+      <VT x={130} y={172} n="3" t="REAR ELEVATION" s="SCALE 1 : 2.5" />
+    </g>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  View 4 — Exploded assembly                                         */
+/* ------------------------------------------------------------------ */
+
+function ExplodedView() {
+  const s = 0.4;
+  return (
+    <g transform="translate(15 185)">
+      <line x1={2} y1={72} x2={600} y2={72} className="t ctr" />
+
+      {/* 1 front cover (reuses front artwork) */}
+      <g transform="translate(-60 -21)">
+        <FrontFace />
+      </g>
+      <text x={50} y={128} className="cap">
+        FRONT COVER, 6 PLY
+      </text>
+
+      {/* 2 screws */}
+      <g transform="translate(97 26.4) scale(0.4)" style={{ "--sw": "2.5" } as CSSProperties}>
+        <ScrewSide />
+      </g>
+      <g transform="translate(97 117.6) scale(0.4)" style={{ "--sw": "2.5" } as CSSProperties}>
+        <ScrewSide />
+      </g>
+      <line x1={88} y1={26.4} x2={96} y2={26.4} className="t hid" />
+      <line x1={88} y1={117.6} x2={96} y2={117.6} className="t hid" />
+      <line x1={108} y1={26.4} x2={127} y2={26.4} className="t hid" />
+      <line x1={108} y1={117.6} x2={127} y2={117.6} className="t hid" />
+      <text x={103} y={36} className="cap">
+        ×4
+      </text>
+      <text x={103} y={128} className="cap">
+        SCREWS
+      </text>
+
+      {/* 3 main body, open front */}
+      <path
+        d="M125,24 H205 V120 H125 Z M129.8,28.8 V115.2 H200.2 V28.8 Z"
+        className="k hatch"
+        fillRule="evenodd"
+      />
+      <rect x={133} y={31} width={64} height={82} className="t hid" />
+      {[
+        [127.4, 26.4],
+        [202.6, 26.4],
+        [127.4, 117.6],
+        [202.6, 117.6],
+      ].map(([x, y]) => (
+        <circle key={`${x}-${y}`} cx={x} cy={y} r={0.6} className="t" />
+      ))}
+      <text x={165} y={128} className="cap">
+        MAIN BODY, 12 PLY
+      </text>
+
+      {/* internal assembly */}
+      <rect x={220} y={16} width={236} height={104} rx={2} className="t hid" />
+      <text x={338} y={22} className="cap">
+        INTERNAL ASSEMBLY — FITS ON MOUNTING PLATE INSIDE BODY (SEE VIEW 5)
+      </text>
+      <line x1={219} y1={72} x2={207} y2={72} className="m" markerEnd="url(#arf)" />
+
+      <At x={226} y={66.4} s={s}>
+        <ESP32Board />
+      </At>
+      <At x={256} y={30} s={s}>
+        <RelayPart />
+      </At>
+      <At x={259} y={50} s={s}>
+        <LDRPart />
+      </At>
+      <At x={262} y={92} s={s}>
+        <DHT22Part />
+      </At>
+      <At x={290} y={30} s={s}>
+        <GPSPart />
+      </At>
+      <At x={308} y={30} s={s}>
+        <PatchAntenna />
+      </At>
+      <path d="M302.2,36.6 C305,36.6 306,35 308,35" className="t" />
+      <At x={292} y={68.6} s={s}>
+        <TP4056Part />
+      </At>
+      <At x={296} y={98} s={s}>
+        <DiodePart />
+      </At>
+      <At x={330} y={70} s={s}>
+        <HolderPart />
+      </At>
+      <At x={332.4} y={48} s={s}>
+        <CellPart label={false} />
+      </At>
+      <line x1={345} y1={56} x2={345} y2={68.6} className="t" markerEnd="url(#arf)" />
+      <Jumper x1={372} y1={92} x2={406} y2={98} />
+      <Jumper x1={372} y1={98} x2={406} y2={104} />
+      <Jumper x1={372} y1={104} x2={406} y2={110} />
+      <At x={378} y={30} s={s}>
+        <MoisturePart />
+      </At>
+      <At x={398} y={36} s={s}>
+        <NPKPart />
+      </At>
+      <text x={408} y={88} className="cap">
+        A / B
+      </text>
+      <N x={418} y={46} fs="nts" lines={["EXTERNAL PROBES —", "CABLES ENTER", "VIA A & B"]} />
+
+      {/* solar + mounting */}
+      <At x={478} y={36} s={s}>
+        <SolarFace />
+      </At>
+      <rect x={485} y={72} width={30} height={1.4} className="m wf" />
+      <rect x={485} y={73.4} width={1.4} height={12} className="m wf" />
+      <rect x={513.6} y={73.4} width={1.4} height={12} className="m wf" />
+      <g transform="translate(478 96) scale(0.4)" style={{ "--sw": "2.5" } as CSSProperties}>
+        <ScrewSide len={20} />
+      </g>
+      <g transform="translate(504 96) scale(0.4)" style={{ "--sw": "2.5" } as CSSProperties}>
+        <ScrewSide len={20} />
+      </g>
+      <line x1={477} y1={72} x2={462} y2={72} className="m" markerEnd="url(#arf)" />
+      <text x={500} y={110} className="cap">
+        PANEL + BRACKETS
+      </text>
+      <text x={500} y={114} className="cap">
+        → REAR FACE (VIEW 3)
+      </text>
+
+      <C n={1} x={30} y={12} tx={20} ty={28} />
+      <C n={15} x={100} y={14} tx={98.4} ty={25} />
+      <C n={1} x={150} y={12} tx={160} ty={26} />
+      <C n={2} x={232} y={58} tx={234} ty={67} />
+      <C n={7} x={250} y={28} tx={258} ty={31} />
+      <C n={6} x={250} y={50} tx={259} ty={52} />
+      <C n={3} x={256} y={102} tx={262.4} ty={100} />
+      <C n={13} x={302} y={50} tx={298} ty={40} />
+      <C n={9} x={290} y={82} tx={294} ty={74} />
+      <C n={12} x={300} y={110} tx={299} ty={98.8} />
+      <C n={10} x={352} y={42} tx={346} ty={50} />
+      <C n={11} x={344} y={88} tx={344} ty={78.4} />
+      <C n={14} x={389} y={116} tx={389} ty={106.2} />
+      <C n={4} x={376} y={26} tx={380} ty={31} />
+      <C n={5} x={418} y={30} tx={411} ty={34} />
+      <C n={8} x={530} y={32} tx={520} ty={38} />
+      <C n={15} x={530} y={98} tx={520} ty={96} />
+
+      <VT x={300} y={137} n="4" t="EXPLODED ENCLOSURE ASSEMBLY" s="SCALE 1 : 2.5 (NOMINAL) · ASSEMBLY ALONG CHAIN LINE" />
+    </g>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  View 5 — Internal electronics layout (cover removed, 1:2)          */
+/* ------------------------------------------------------------------ */
+
+function WTag({ x, y, t }: { x: number; y: number; t: string }) {
+  return (
+    <g>
+      <rect x={x - 2.2} y={y - 1.2} width={4.4} height={2.4} rx={0.4} className="t wf" />
+      <text x={x} y={y + 0.55} className="wt">
+        {t}
+      </text>
+    </g>
+  );
+}
+
+function InternalView() {
+  const s = 0.5;
+  const legend: [string, string][] = [
+    ["W1", "SOLAR + → DIODE 12 → TP4056 IN"],
+    ["W2", "TP4056 B+/B− ↔ BATTERY HOLDER 11"],
+    ["W3", "TP4056 OUT → ESP32 SUPPLY (REG. TBD)"],
+    ["W4", "ESP32 → RELAY IN (GPIO TBD)"],
+    ["W5", "LDR OUT → ESP32 (GPIO TBD)"],
+    ["W6", "GPS ↔ ESP32 UART (PINS TBD)"],
+    ["W7", "DHT22 DATA → ESP32 (GPIO TBD)"],
+    ["W8", "MOISTURE AOUT → ESP32 ADC (TBD)"],
+    ["W9", "pH/NPK A/B → RS485 IF. (TBV)†"],
+    ["C", "RELAY CONTACTS → LOAD (EXT., TBD)"],
+  ];
+  return (
+    <g transform="translate(15 333)">
+      {/* enclosure walls */}
+      <path d="M55,18 H155 V138 H55 Z M61,24 V132 H149 V24 Z" className="k hatch" fillRule="evenodd" />
+      <rect x={63} y={26} width={84} height={104} className="t hid" />
+      <line x1={105} y1={14} x2={105} y2={142} className="t ctr" />
+      <line x1={51} y1={78} x2={159} y2={78} className="t ctr" />
+      {/* wall openings */}
+      {[70, 90].map((x) => (
+        <g key={x}>
+          <rect x={x - 2} y={131.6} width={4} height={6.8} className="wf" />
+          <line x1={x - 2} y1={132} x2={x - 2} y2={138} className="t" />
+          <line x1={x + 2} y1={132} x2={x + 2} y2={138} className="t" />
+        </g>
+      ))}
+      {[140, 147.5].map((x) => (
+        <g key={x}>
+          <rect x={x - 1.6} y={17.6} width={3.2} height={6.8} className="wf" />
+          <line x1={x - 1.6} y1={18} x2={x - 1.6} y2={24} className="t" />
+          <line x1={x + 1.6} y1={18} x2={x + 1.6} y2={24} className="t" />
+        </g>
+      ))}
+      <text x={70} y={142.4} className="lb" textAnchor="middle">
+        A
+      </text>
+      <text x={90} y={142.4} className="lb" textAnchor="middle">
+        B
+      </text>
+      <text x={140} y={15.6} className="lb" textAnchor="middle">
+        C
+      </text>
+      <text x={147.5} y={15.6} className="lb" textAnchor="middle">
+        S
+      </text>
+
+      {/* components */}
+      <At x={64} y={29} s={s}>
+        <GPSPart />
+      </At>
+      <At x={85} y={29} s={s}>
+        <PatchAntenna />
+      </At>
+      <path d="M79.7,37.2 C82,37.2 83,34 85,34" className="t" />
+      <At x={118} y={29} s={s}>
+        <RelayPart />
+      </At>
+      <At x={128} y={50} s={s}>
+        <LDRPart />
+      </At>
+      <At x={63} y={55} s={s}>
+        <DHT22Part />
+      </At>
+      <At x={91} y={68} s={s}>
+        <ESP32Board />
+      </At>
+      <At x={130} y={96} s={s}>
+        <TP4056Part />
+      </At>
+      <At x={108} y={120} s={s}>
+        <HolderPart />
+      </At>
+      <At x={110.2} y={120.75} s={s}>
+        <CellPart label={false} />
+      </At>
+      {/* connector housings for external sensors */}
+      <rect x={64} y={108} width={8} height={6} rx={0.4} className="m wf" />
+      <rect x={84} y={108} width={12} height={6} rx={0.4} className="m wf" />
+      {[66, 68, 70].map((x) => (
+        <rect key={x} x={x - 0.5} y={109.5} width={1} height={1} className="t" />
+      ))}
+      {[86.2, 88.7, 91.3, 93.8].map((x) => (
+        <rect key={x} x={x - 0.5} y={109.5} width={1} height={1} className="t" />
+      ))}
+
+      {/* conceptual wiring */}
+      <g className="lyr-wire">
+        <path d="M147.5,24 V86" className="w" />
+        <path d="M147.5,94 V104.25 H143" className="w" />
+        <g transform="translate(147.5 86) rotate(90)">
+          <polygon points="0,-2 4,0 0,2" className="m wf" />
+          <line x1={4} y1={-2} x2={4} y2={2} className="m" />
+          <line x1={4} y1={0} x2={8} y2={0} className="m" />
+        </g>
+        <path d="M130,106.5 H112 V120" className="w" />
+        <path d="M130,101 H124 V88 H116 V82" className="w" />
+        <path d="M112,68 V45 H122 V42" className="w" />
+        <path d="M119,73 H126 V53.5 H128" className="w" />
+        <path d="M95,68 V50 H73 V44" className="w" />
+        <path d="M91,75 H67 V71" className="w" />
+        <path d="M68,108 V90 H100 V82" className="w" />
+        <path d="M90,108 V95 H104 V82" className="w hid" />
+        <path d="M140,29 V24" className="w" />
+        <path d="M70,132 V114 M90,132 V114" className="w" />
+        <WTag x={145} y={60} t="W1" />
+        <WTag x={121} y={106.5} t="W2" />
+        <WTag x={124} y={94} t="W3" />
+        <WTag x={112} y={55} t="W4" />
+        <WTag x={126} y={64} t="W5" />
+        <WTag x={84} y={50} t="W6" />
+        <WTag x={79} y={75} t="W7" />
+        <WTag x={78} y={90} t="W8" />
+        <WTag x={97} y={95} t="W9" />
+      </g>
+
+      <DH x1={55} x2={155} y={18} at={9} label="200 O/A" />
+      <DV y1={18} y2={138} x={55} at={47} label="240 O/A" />
+      <DH x1={119} x2={130} y={82} y2={96} at={89.5} label="≥10 TYP." />
+
+      <C n={13} x={40} y={30} tx={64.6} ty={33} />
+      <C n={3} x={40} y={60} tx={63.4} ty={60} />
+      <C n={14} x={40} y={110} tx={64} ty={111} />
+      <C n={1} x={40} y={128} tx={56} ty={128} />
+      <C n={7} x={170} y={30} tx={142} ty={31} />
+      <C n={6} x={170} y={50} tx={143.6} ty={52} />
+      <C n={2} x={170} y={72} tx={118} ty={73} />
+      <C n={12} x={170} y={88} tx={149} ty={88} />
+      <C n={9} x={170} y={100} tx={143} ty={101} />
+      <C n={11} x={170} y={118} tx={146.5} ty={121} />
+      <C n={10} x={170} y={128} tx={140} ty={125.5} />
+
+      {/* wire legend */}
+      <g className="lyr-wire">
+        <text x={4} y={150} className="h">
+          CONCEPTUAL WIRING ROUTES (NOT A SCHEMATIC)
+        </text>
+        {legend.map(([k, v], i) => {
+          const col = i < 5 ? 0 : 1;
+          const row = i % 5;
+          const x = 4 + col * 113;
+          const y = 155 + row * 3.6;
+          return (
+            <g key={k}>
+              <text x={x} y={y} className="lgk">
+                {k}
+              </text>
+              <text x={x + 6} y={y} className="lg">
+                {v}
+              </text>
+            </g>
+          );
+        })}
+        <text x={4} y={174.6} className="nts">
+          † NO RS485 TRANSCEIVER IN BOM — INTERFACE TO BE VERIFIED. DASHED ROUTE = UNRESOLVED.
+        </text>
+      </g>
+
+      <VT x={110} y={185} n="5" t="INTERNAL ELECTRONICS LAYOUT" s="COVER REMOVED · SCALE 1 : 2 · BOARD POSITIONS CONCEPTUAL" />
+    </g>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  View 6 — Sensor details                                            */
+/* ------------------------------------------------------------------ */
+
+function SubTitle({ x, y, l, t, s }: { x: number; y: number; l: string; t: string; s: string }) {
+  return (
+    <g>
+      <rect x={x} y={y - 2.9} width={4} height={4} className="m wf" />
+      <text x={x + 2} y={y} className="sl">
+        {l}
+      </text>
+      <text x={x + 5.4} y={y} className="st">
+        {t}
+      </text>
+      <text x={x + 5.4} y={y + 2.6} className="nts">
+        {s}
+      </text>
+    </g>
+  );
+}
+
+function SensorView() {
+  return (
+    <g transform="translate(250 333)">
+      {/* A — DHT22 */}
+      <SubTitle x={4} y={6} l="A" t="DHT22" s="TEMP. & HUMIDITY · 1:1" />
+      <At x={14} y={20} s={1}>
+        <DHT22Part />
+      </At>
+      <DH x1={14} x2={29.1} y={20} at={15.4} label="15.1" />
+      <DV y1={20} y2={45} x={14} at={9.5} label="25" />
+      {["1", "2", "3", "4"].map((p, i) => (
+        <text key={p} x={17.74 + i * 2.54} y={55} className="pin" textAnchor="middle">
+          {p}
+        </text>
+      ))}
+      <N x={4} y={60} fs="nts" lines={["1 VCC · 2 DATA", "3 NC · 4 GND", "(BARE SENSOR; 3-PIN", "MODULE — VERIFY)"]} />
+      <N x={33} y={30} fs="nts" lines={["GRILLE —", "T/RH SENSING"]} tx={27} ty={32} />
+
+      {/* B — capacitive moisture */}
+      <SubTitle x={52} y={6} l="B" t="SOIL MOISTURE" s="DFROBOT CAPACITIVE · 1:2" />
+      <At x={60} y={20} s={0.5}>
+        <MoisturePart />
+      </At>
+      <DV y1={20} y2={69} x={60} at={56} label="98" />
+      <DH x1={60} x2={71.5} y={69} at={73.5} label="23" />
+      <N x={76} y={15.4} fs="nts" lines={["ANALOG OUT: A / + / −", "(3-PIN, VERIFY)"]} tx={68.8} ty={17.2} />
+      <N x={76} y={30} fs="nts" lines={["MAX. INSERTION LINE"]} tx={71.5} ty={32.5} />
+      <N x={76} y={44} fs="nts" lines={["CAPACITIVE", "SENSING AREA", "(NO EXPOSED", "ELECTRODES)"]} tx={68} ty={46} />
+      <N x={76} y={62} fs="nts" lines={["LONG PCB PROBE"]} tx={70} ty={64} />
+
+      {/* C — pH/NPK RS485 */}
+      <SubTitle x={120} y={6} l="C" t="SOIL pH / NPK" s="RS485 PROBE · 1:2 · CONCEPTUAL" />
+      <At x={130} y={26} s={0.5}>
+        <NPKPart />
+      </At>
+      <DV y1={49} y2={83} x={131} at={125} label="≈68 (VERIFY)" />
+      <N x={152} y={17} fs="nts" lines={["CABLE: VCC, GND,", "RS485 A(+), B(−)", "VENDOR COLOUR", "CODE — VERIFY"]} tx={140} ty={19} />
+      <N x={152} y={34} fs="nts" lines={["POTTED SENSOR", "HOUSING"]} tx={147} ty={36} />
+      <N x={152} y={60} fs="nts" lines={["METALLIC SENSING", "PROBES ×3 (TYP.)", "MULTI-PARAMETER:", "pH · N · P · K"]} tx={144.8} ty={62} />
+      <N x={152} y={76} fs="nts" lines={["SUPPLY VOLTAGE PER", "VENDOR DATASHEET"]} />
+
+      {/* D — LDR module */}
+      <SubTitle x={4} y={98} l="D" t="LDR MODULE" s="LIGHT INTENSITY · 1:1" />
+      <At x={14} y={112} s={1}>
+        <LDRPart />
+      </At>
+      <DH x1={14} x2={46} y={126} at={130.5} label="32 (TYP.)" />
+      <N x={4} y={137} fs="nts" lines={["PINS: VCC · GND · DO · AO", "(3/4-PIN VARIANTS — VERIFY)"]} tx={9.5} ty={119} />
+      <N x={52} y={108} fs="nts" lines={["LDR"]} tx={44} ty={116} />
+      <N x={30} y={146} fs="nts" lines={["TRIM POT · COMPARATOR"]} tx={22} ty={121} a="middle" />
+
+      {/* E — GPS module */}
+      <SubTitle x={92} y={98} l="E" t="GPS MODULE" s="RECEIVER + ANTENNA · 1:1 · MODEL TBD" />
+      <At x={100} y={110} s={1}>
+        <GPSPart />
+      </At>
+      <At x={152} y={110} s={1}>
+        <PatchAntenna />
+      </At>
+      <path d="M131.4,126.5 C140,126.5 140,121 152,121" className="m" />
+      {["VCC", "GND", "TX", "RX"].map((p, i) => (
+        <text key={p} x={113.19 + i * 2.54} y={143} className="pin" textAnchor="end" transform={`rotate(-90 ${113.19 + i * 2.54 + 0.6} 143)`}>
+          {p}
+        </text>
+      ))}
+      <DH x1={100} x2={136} y={110} at={105.5} label="≈36" />
+      <DH x1={152} x2={177} y={110} at={105.5} label="≈25" />
+      <N x={152} y={142} fs="nts" lines={["ANTENNA AREA —", "MOUNT FACING SKY,", "NO METAL ABOVE"]} tx={160} ty={135} />
+      <N x={120} y={155} fs="nts" lines={["CONNECTION PINS (ORDER VARIES — VERIFY)"]} tx={115} ty={146} />
+
+      <VT x={110} y={185} n="6" t="SENSOR DETAILS" s="INDIVIDUAL COMPONENTS · SCALES AS NOTED" />
+    </g>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  View 7 — Solar power & battery system                              */
+/* ------------------------------------------------------------------ */
+
+function Zone({ x, y, w, h, t }: { x: number; y: number; w: number; h: number; t: string }) {
+  return (
+    <g>
+      <rect x={x} y={y} width={w} height={h} rx={1.2} className="t hid" />
+      <rect x={x + 2} y={y - 1.7} width={t.length * 1.6 * 0.6 + 2} height={3.4} className="wf" />
+      <text x={x + 3} y={y + 0.6} className="zt">
+        {t}
+      </text>
+    </g>
+  );
+}
+
+function PowerView() {
+  return (
+    <g transform="translate(475 333)">
+      <Zone x={3} y={12} w={60} h={62} t="SOLAR INPUT" />
+      <Zone x={67} y={12} w={36} h={62} t="PROTECTION" />
+      <Zone x={107} y={12} w={98} h={62} t="CHARGING CIRCUIT" />
+      <Zone x={107} y={84} w={98} h={52} t="STORAGE" />
+      <Zone x={3} y={84} w={100} h={52} t="SUPPLY TO ELECTRONICS" />
+
+      {/* solar */}
+      <At x={8} y={22} s={0.45}>
+        <SolarFace />
+      </At>
+      <text x={32.75} y={60} className="lb" textAnchor="middle">
+        5 V MINI SOLAR PANEL
+      </text>
+      <text x={32.75} y={63.2} className="nts" textAnchor="middle">
+        RATING PER PANEL LABEL
+      </text>
+      <path d="M57.5,42 H66" className="ef" markerEnd="url(#arb)" />
+
+      {/* diode */}
+      <g transform="translate(78 42)">
+        <line x1={-8} y1={0} x2={0} y2={0} className="m" />
+        <polygon points="0,-3.4 6,0 0,3.4" className="m wf" />
+        <line x1={6} y1={-3.4} x2={6} y2={3.4} className="k" />
+        <line x1={6} y1={0} x2={14} y2={0} className="m" />
+      </g>
+      <text x={85} y={33} className="lb" textAnchor="middle">
+        D1
+      </text>
+      <At x={80} y={58} s={1}>
+        <DiodePart />
+      </At>
+      <text x={85} y={64.4} className="nts" textAnchor="middle">
+        BLOCKS REVERSE
+      </text>
+      <text x={85} y={66.4} className="nts" textAnchor="middle">
+        CURRENT (TYPE TBV)
+      </text>
+      <path d="M93,42 H112" className="ef" markerEnd="url(#arb)" />
+
+      {/* TP4056 at 2:1 */}
+      <At x={124} y={24} s={2}>
+        <TP4056Part labels />
+      </At>
+      <text x={150} y={65} className="lb" textAnchor="middle">
+        TP4056 — 2 : 1
+      </text>
+      <text x={150} y={68.2} className="nts" textAnchor="middle">
+        1S Li-ion, 4.2 V CHARGE TERMINATION
+      </text>
+      <path d="M112,42 H121" className="m" />
+
+      {/* battery */}
+      <At x={114} y={102} s={0.8}>
+        <HolderPart />
+      </At>
+      <At x={115.8} y={103.2} s={0.8}>
+        <CellPart />
+      </At>
+      <text x={145} y={124.6} className="nts" textAnchor="middle">
+        18650 CELL IN HOLDER — 3.7 V NOM. (1S)
+      </text>
+      <text x={145} y={127.2} className="nts" textAnchor="middle">
+        CELL COUNT / CONFIG.: VERIFY
+      </text>
+      <path d="M184,39 H196 V110.4 H179" className="ef" markerStart="url(#arbs)" markerEnd="url(#arb)" />
+      <text x={194} y={89} className="nts" textAnchor="end">
+        B+ / B−
+      </text>
+      <text x={194} y={91.4} className="nts" textAnchor="end">
+        CHARGE ↓
+      </text>
+      <text x={194} y={93.8} className="nts" textAnchor="end">
+        DISCHARGE ↑
+      </text>
+
+      {/* ESP32 load */}
+      <At x={18} y={98} s={0.6}>
+        <ESP32Board />
+      </At>
+      <text x={34.5} y={119} className="lb" textAnchor="middle">
+        ESP32 + SENSORS
+      </text>
+      <path d="M172.6,56.6 V80 H60 V96" className="ef" markerEnd="url(#arb)" />
+      <text x={64} y={78.4} className="nts">
+        OUT+ / OUT− → ESP32 SUPPLY INPUT
+      </text>
+      <N x={56} y={104} fs="nts" lines={["CELL 3.0–4.2 V IS BELOW", "5 V — ESP32 SUPPLY PIN &", "REGULATION METHOD", "TO BE VERIFIED"]} />
+
+      {/* legend */}
+      <path d="M6,145 H18" className="ef" markerEnd="url(#arb)" />
+      <text x={21} y={146} className="nts">
+        INTENDED ENERGY FLOW
+      </text>
+      <rect x={62} y={143.2} width={10} height={3.6} rx={0.6} className="t hid" />
+      <text x={75} y={146} className="nts">
+        FUNCTIONAL ZONE
+      </text>
+
+      {/* verification box */}
+      <rect x={3} y={151} width={202} height={24} className="k" />
+      <rect x={3} y={151} width={202} height={5} className="band" />
+      <text x={6} y={154.6} className="warn">
+        ⚠ ELECTRICAL VERIFICATION REQUIRED BEFORE ASSEMBLY
+      </text>
+      <N
+        x={6}
+        y={159.6}
+        fs="nts"
+        lines={[
+          "• TP4056 IS A SINGLE-CELL (1S, 4.2 V) CHARGER — A 7.4 V (2S) BATTERY ARRANGEMENT IS NOT ASSUMED SUPPORTED.",
+          "• CONFIRM PANEL VOLTAGE AFTER DIODE DROP SUITS TP4056 INPUT; CONFIRM DIODE RATING.",
+          "• CONFIRM HOW OUT+ / OUT− FEEDS THE ESP32 (PIN, REGULATION) AND SENSOR SUPPLY VOLTAGES.",
+          "• NO RATINGS, CURRENTS OR WIRE GAUGES ARE SPECIFIED ON THIS SHEET.",
+        ]}
+      />
+
+      <VT x={104} y={185} n="7" t="SOLAR POWER & BATTERY SYSTEM" s="FUNCTIONAL ILLUSTRATION · NOT TO SCALE" />
+    </g>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Parts list, specifications, title block, frame                     */
+/* ------------------------------------------------------------------ */
+
+function PartsColumn() {
+  const { active, set } = useContext(Hl);
+  const x0 = 690;
+  const x1 = 829;
+  const top = 12;
+  const rowH = 11.2;
+  const headY = top + 11;
+  const specs: [string, string][] = [
+    ["CONTROLLER", "ESP32 DEV BOARD (02), ON-BOARD WI-FI"],
+    ["SENSING", "AIR T/RH (03) · SOIL MOISTURE (04) · SOIL pH/N/P/K (05) · LIGHT (06) · POSITION (13)"],
+    ["SWITCHING", "RELAY MODULE (07); LOAD NOT SPECIFIED"],
+    ["POWER", "SOLAR (08) → DIODE (12) → TP4056 (09) → 18650 (10) IN HOLDER (11)"],
+    ["ENCLOSURE", "PLYWOOD, SCREWED, SANDED & PAINTED (01, 15)"],
+    ["OUTPUT", "DATA VIA ESP32 WI-FI; NO DISPLAY OR LEDs FITTED"],
+  ];
+  const notes = [
+    "ALL DIMENSIONS IN mm, NOMINAL AND CONCEPTUAL. VERIFY AGAINST PURCHASED PARTS BEFORE CUTTING.",
+    "PAINTED PLYWOOD IS NOT WATERPROOF. NO IP RATING IS CLAIMED.",
+    "GPIO ASSIGNMENTS, RATINGS AND WIRE GAUGES ARE NOT SPECIFIED. ALL WIRING ROUTES ARE CONCEPTUAL.",
+    "TP4056 IS 1S ONLY. A 7.4 V (2S) BATTERY CONFIGURATION NEEDS ELECTRICAL VERIFICATION.",
+    "pH/NPK SENSOR USES RS485. NO TRANSCEIVER IS LISTED IN THE BOM. VERIFY THE INTERFACE.",
+    "* ENCLOSURE MATERIALS (₱3,000) COVER ITEMS 01 & 15 PLUS PAINT, SANDPAPER AND TOOLS.",
+  ];
+  let y = headY + 6 + PARTS.length * rowH;
+  return (
+    <g>
+      <rect x={x0} y={top} width={x1 - x0} height={7} className="band" />
+      <text x={x0 + 2} y={top + 4.9} className="th inv">
+        PARTS LIST / BILL OF MATERIALS
+      </text>
+      <rect x={x0} y={headY - 4} width={x1 - x0} height={6} className="m" />
+      {[
+        [x0 + 2, "NO."],
+        [x0 + 12, "DESCRIPTION"],
+        [x0 + 106, "QTY"],
+        [x0 + 121, "₱"],
+      ].map(([x, t]) => (
+        <text key={t as string} x={x as number} y={headY} className="tc">
+          {t}
+        </text>
+      ))}
+      {PARTS.map((p, i) => {
+        const ry = headY + 2 + i * rowH;
+        const on = active === p.n;
+        return (
+          <g key={p.n} className={`prow${on ? " on" : ""}`} onMouseEnter={() => set(p.n)} onMouseLeave={() => set(null)}>
+            <rect x={x0} y={ry} width={x1 - x0} height={rowH} className="rowbg" />
+            <circle cx={x0 + 5.4} cy={ry + rowH / 2} r={2.5} className="cc" />
+            <text x={x0 + 5.4} y={ry + rowH / 2 + 0.8} className="cn">
+              {pad2(p.n)}
+            </text>
+            <text x={x0 + 12} y={ry + 4.6} className="pn">
+              {p.name}
+            </text>
+            <text x={x0 + 12} y={ry + 8.2} className="ps">
+              {p.spec}
+            </text>
+            <text x={x0 + 106} y={ry + 4.6} className="pq">
+              {p.qty}
+            </text>
+            <text x={x1 - 2} y={ry + 4.6} className="pq" textAnchor="end">
+              {p.cost}
+            </text>
+          </g>
+        );
+      })}
+      {[x0 + 10, x0 + 104, x0 + 117].map((x) => (
+        <line key={x} x1={x} y1={headY - 4} x2={x} y2={y} className="t" />
+      ))}
+      <rect x={x0} y={headY - 4} width={x1 - x0} height={y - headY + 4} className="m" />
+      <rect x={x0} y={y} width={x1 - x0} height={12} className="m" />
+      <text x={x0 + 2} y={y + 4.6} className="tc">
+        ESTIMATED TOTAL (PROJECT COST SHEET)
+      </text>
+      <text x={x1 - 2} y={y + 4.8} className="tot" textAnchor="end">
+        ₱10,732
+      </text>
+      <text x={x0 + 2} y={y + 9.4} className="ps">
+        SHARED ÷ 7 = ₱1,533.14 EACH (SHEET ROUNDS TO ₱1,600)
+      </text>
+
+      {(() => {
+        y += 20;
+        const out: ReactNode[] = [];
+        out.push(
+          <g key="sh">
+            <rect x={x0} y={y} width={x1 - x0} height={7} className="band" />
+            <text x={x0 + 2} y={y + 4.9} className="th inv">
+              HARDWARE SPECIFICATIONS
+            </text>
+          </g>,
+        );
+        y += 12;
+        for (const [k, v] of specs) {
+          out.push(
+            <text key={`k${k}`} x={x0 + 2} y={y} className="tc">
+              {k}
+            </text>,
+          );
+          const lines = wrap(v, 60);
+          lines.forEach((l, i) => {
+            out.push(
+              <text key={`v${k}${i}`} x={x0 + 26} y={y + i * 2.6} className="ps">
+                {l}
+              </text>,
+            );
+          });
+          y += Math.max(1, lines.length) * 2.6 + 2.2;
+        }
+        y += 4;
+        out.push(
+          <g key="gn">
+            <rect x={x0} y={y} width={x1 - x0} height={7} className="band" />
+            <text x={x0 + 2} y={y + 4.9} className="th inv">
+              GENERAL NOTES
+            </text>
+          </g>,
+        );
+        y += 12;
+        notes.forEach((n, i) => {
+          const lines = wrap(n, 66);
+          out.push(
+            <text key={`nn${i}`} x={x0 + 2} y={y} className="tc">
+              {i + 1}.
+            </text>,
+          );
+          lines.forEach((l, j) => {
+            out.push(
+              <text key={`nl${i}-${j}`} x={x0 + 7} y={y + j * 2.6} className="ps">
+                {l}
+              </text>,
+            );
+          });
+          y += lines.length * 2.6 + 2;
+        });
+        y += 4;
+        out.push(
+          <g key="rev">
+            <rect x={x0} y={y} width={x1 - x0} height={7} className="band" />
+            <text x={x0 + 2} y={y + 4.9} className="th inv">
+              REVISIONS
+            </text>
+            <rect x={x0} y={y + 7} width={x1 - x0} height={6} className="m" />
+            <text x={x0 + 2} y={y + 11} className="tc">
+              REV
+            </text>
+            <text x={x0 + 12} y={y + 11} className="tc">
+              DESCRIPTION
+            </text>
+            <text x={x1 - 2} y={y + 11} className="tc" textAnchor="end">
+              DATE
+            </text>
+            <rect x={x0} y={y + 13} width={x1 - x0} height={6} className="m" />
+            <text x={x0 + 2} y={y + 17} className="ps">
+              A
+            </text>
+            <text x={x0 + 12} y={y + 17} className="ps">
+              INITIAL CONCEPT ISSUE
+            </text>
+            <text x={x1 - 2} y={y + 17} className="ps" textAnchor="end">
+              2026-12-16
+            </text>
+          </g>,
+        );
+        return out;
+      })()}
+      <line x1={x0 - 2} y1={12} x2={x0 - 2} y2={531} className="k" />
+    </g>
+  );
+}
+
+function ThirdAngle({ x, y }: { x: number; y: number }) {
+  return (
+    <g transform={`translate(${x} ${y})`}>
+      <path d="M0,-3 L8,-5 V5 L0,3 Z" className="m" />
+      <line x1={-3} y1={0} x2={11} y2={0} className="t ctr" />
+      <circle cx={17} cy={0} r={5} className="m" />
+      <circle cx={17} cy={0} r={3} className="m" />
+      <line x1={10.5} y1={0} x2={23.5} y2={0} className="t ctr" />
+    </g>
+  );
+}
+
+function TitleBlock() {
+  const y0 = 531;
+  const y1 = 582;
+  const cell = (x: number, y: number, label: string, value: string, cls = "tv") => (
+    <g key={`${label}-${x}-${y}`}>
+      <text x={x + 1.6} y={y + 3} className="tl">
+        {label}
+      </text>
+      <text x={x + 1.6} y={y + 9.2} className={cls}>
+        {value}
+      </text>
+    </g>
+  );
+  return (
+    <g>
+      <rect x={12} y={y0} width={817} height={y1 - y0} className="k" />
+      {[262, 410, 520, 620, 700].map((x) => (
+        <line key={x} x1={x} y1={y0} x2={x} y2={y1} className="m" />
+      ))}
+      {[y0 + 17, y0 + 34].map((y) => (
+        <line key={y} x1={262} y1={y} x2={700} y2={y} className="t" />
+      ))}
+
+      <Leaf x={24} y={553} s={1.5} />
+      <text x={38} y={545} className="tb1">
+        SMART SOIL MONITORING SYSTEM
+      </text>
+      <text x={38} y={551.4} className="tb2">
+        ENGINEERING BLUEPRINT — GENERAL ARRANGEMENT, ELECTRONICS & POWER
+      </text>
+      <text x={38} y={557.4} className="ps">
+        UNIVERSITY CAPSTONE PROJECT · STUDENT HARDWARE PROTOTYPE · PLYWOOD ENCLOSURE
+      </text>
+      <text x={38} y={575} className="ps">
+        THIS DRAWING IS CONCEPTUAL. VERIFY ALL DIMENSIONS, CONNECTIONS AND RATINGS BEFORE FABRICATION.
+      </text>
+
+      {cell(262, y0, "DRAWN BY", "____________________")}
+      {cell(262, y0 + 17, "CHECKED BY", "____________________")}
+      {cell(262, y0 + 34, "APPROVED BY", "____________________")}
+      {cell(410, y0, "DATE", "2026-12-16")}
+      {cell(410, y0 + 17, "UNITS", "MILLIMETRES (mm)")}
+      {cell(410, y0 + 34, "MATERIAL / FINISH", "PLYWOOD / EXT. PAINT")}
+      {cell(520, y0, "SCALE", "AS NOTED")}
+      {cell(520, y0 + 17, "PROJECTION", "THIRD ANGLE")}
+      <ThirdAngle x={530} y={y0 + 42.5} />
+      {cell(620, y0, "SHEET SIZE", "A1 · 841 × 594")}
+      {cell(620, y0 + 17, "SHEET", "1 OF 1")}
+      {cell(620, y0 + 34, "REVISION", "A")}
+      <text x={702} y={y0 + 4} className="tl">
+        DRAWING NUMBER
+      </text>
+      <text x={764.5} y={y0 + 19} className="dwg" textAnchor="middle">
+        SSM-GA-001
+      </text>
+      <line x1={700} y1={y0 + 26} x2={829} y2={y0 + 26} className="t" />
+      <text x={702} y={y0 + 30} className="tl">
+        STATUS
+      </text>
+      <text x={702} y={y0 + 37} className="tv">
+        CONCEPTUAL — NOT FOR
+      </text>
+      <text x={702} y={y0 + 42} className="tv">
+        FABRICATION UNTIL VERIFIED
+      </text>
+    </g>
+  );
+}
+
+function Frame() {
+  const cols = 8;
+  const rows = 6;
+  const cw = (829 - 12) / cols;
+  const rh = (582 - 12) / rows;
+  const letters = "ABCDEF";
+  return (
+    <g>
+      <rect x={5} y={5} width={831} height={584} className="m" />
+      <rect x={12} y={12} width={817} height={570} className="k" />
+      {Array.from({ length: cols }, (_, i) => {
+        const cx = 12 + cw * (i + 0.5);
+        return (
+          <g key={`c${i}`}>
+            {i > 0 && (
+              <>
+                <line x1={12 + cw * i} y1={5} x2={12 + cw * i} y2={12} className="t" />
+                <line x1={12 + cw * i} y1={582} x2={12 + cw * i} y2={589} className="t" />
+              </>
+            )}
+            <text x={cx} y={9.8} className="zn">
+              {i + 1}
+            </text>
+            <text x={cx} y={586.8} className="zn">
+              {i + 1}
+            </text>
+          </g>
+        );
+      })}
+      {Array.from({ length: rows }, (_, i) => {
+        const cy = 12 + rh * (i + 0.5);
+        return (
+          <g key={`r${i}`}>
+            {i > 0 && (
+              <>
+                <line x1={5} y1={12 + rh * i} x2={12} y2={12 + rh * i} className="t" />
+                <line x1={829} y1={12 + rh * i} x2={836} y2={12 + rh * i} className="t" />
+              </>
+            )}
+            <text x={8.5} y={cy + 1} className="zn">
+              {letters[i]}
+            </text>
+            <text x={832.5} y={cy + 1} className="zn">
+              {letters[i]}
+            </text>
+          </g>
+        );
+      })}
+      {/* centring marks */}
+      <line x1={420.5} y1={0} x2={420.5} y2={12} className="m" />
+      <line x1={420.5} y1={582} x2={420.5} y2={594} className="m" />
+      <line x1={0} y1={297} x2={12} y2={297} className="m" />
+      <line x1={829} y1={297} x2={841} y2={297} className="m" />
+    </g>
+  );
+}
+
+const SVG_CSS = `
+.sheet text{font-family:var(--font-mono),"IBM Plex Mono",ui-monospace,Menlo,monospace;fill:#111}
+.k{fill:none;stroke:#111;stroke-width:calc(.5px*var(--sw,1));stroke-linejoin:round}
+.m{fill:none;stroke:#111;stroke-width:calc(.3px*var(--sw,1));stroke-linejoin:round}
+.t{fill:none;stroke:#111;stroke-width:calc(.15px*var(--sw,1));stroke-linejoin:round}
+.fine{stroke-width:calc(.08px*var(--sw,1))}
+.wf{fill:#fff}
+.hid{stroke-dasharray:calc(1.4px*var(--sw,1)) calc(.8px*var(--sw,1))}
+.ctr{stroke-dasharray:calc(6px*var(--sw,1)) calc(1px*var(--sw,1)) calc(1px*var(--sw,1)) calc(1px*var(--sw,1))}
+.cut{stroke:#111;stroke-width:.8px}
+.hatch{fill:url(#hatch)}
+.hatch2{fill:url(#hatch2)}
+.sense{fill:url(#dots)}
+.band{fill:#111;stroke:none}
+.dot{fill:#111}
+.ef{fill:none;stroke:#111;stroke-width:.9px;stroke-linejoin:round}
+.w{fill:none;stroke:#111;stroke-width:.22px;stroke-linejoin:round}
+.cc{fill:#fff;stroke:#111;stroke-width:.3px}
+.cn{font-size:2.1px;font-weight:600;text-anchor:middle}
+.co.on .cc,.prow.on .cc{fill:#111}
+.co.on .cn,.prow.on .cn{fill:#fff}
+.co.on .ld{stroke-width:.35px}
+.co{cursor:pointer}
+.prow{cursor:pointer}
+.rowbg{fill:transparent}
+.prow.on .rowbg{fill:#efefec}
+.dt{font-size:2px;text-anchor:middle}
+.nt{font-size:2px}
+.nts{font-size:1.55px}
+.lb{font-size:2.1px;font-weight:600}
+.cap{font-size:1.7px;text-anchor:middle;letter-spacing:.05px}
+.pl{font-size:3px;text-anchor:middle;font-weight:500}
+.pin{font-size:calc(1.6px*var(--sw,1))}
+.eng{font-size:3px;font-weight:600}
+.eng3{font-size:1.4px}
+.vt{font-size:3.4px;font-weight:600}
+.vn{font-size:2.6px;font-weight:600;text-anchor:middle}
+.vs{font-size:1.7px;text-anchor:middle}
+.h{font-size:2px;font-weight:600}
+.lg{font-size:1.6px}
+.lgk{font-size:1.6px;font-weight:600}
+.wt{font-size:1.4px;font-weight:600;text-anchor:middle}
+.sl{font-size:2.6px;font-weight:600;text-anchor:middle}
+.st{font-size:2.3px;font-weight:600}
+.zt{font-size:1.6px;font-weight:600}
+.warn{font-size:2.1px;font-weight:600;fill:#fff!important}
+.th{font-size:2.6px;font-weight:600;letter-spacing:.1px}
+.inv{fill:#fff!important}
+.tc{font-size:1.7px;font-weight:600}
+.pn{font-size:2.15px;font-weight:600}
+.ps{font-size:1.6px}
+.pq{font-size:1.9px}
+.tot{font-size:3px;font-weight:600}
+.tl{font-size:1.5px;letter-spacing:.08px}
+.tv{font-size:2.6px;font-weight:500}
+.tb1{font-size:6px;font-weight:600;letter-spacing:.2px}
+.tb2{font-size:2.6px;font-weight:500}
+.dwg{font-size:7px;font-weight:600;letter-spacing:.3px}
+.zn{font-size:2.6px;text-anchor:middle}
+.hide-dim .lyr-dim{display:none}
+.hide-callout .lyr-callout{display:none}
+.hide-wire .lyr-wire{display:none}
+.hide-note .lyr-note{display:none}
+.hide-hatch .hatch,.hide-hatch .hatch2,.hide-hatch .sense{fill:#fff}
+`;
+
+function Defs() {
+  return (
+    <defs>
+      <marker id="ar" viewBox="0 0 4 2" refX="4" refY="1" markerWidth="2.4" markerHeight="1.2" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+        <path d="M0,0 L4,1 L0,2 Z" fill="#111" />
+      </marker>
+      <marker id="arf" viewBox="0 0 4 2" refX="4" refY="1" markerWidth="3" markerHeight="1.5" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,0 L4,1 L0,2 Z" fill="#111" />
+      </marker>
+      <marker id="arb" viewBox="0 0 4 3" refX="3.6" refY="1.5" markerWidth="4" markerHeight="3" markerUnits="userSpaceOnUse" orient="auto">
+        <path d="M0,0 L4,1.5 L0,3 Z" fill="#111" />
+      </marker>
+      <marker id="arbs" viewBox="0 0 4 3" refX="3.6" refY="1.5" markerWidth="4" markerHeight="3" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
+        <path d="M0,0 L4,1.5 L0,3 Z" fill="#111" />
+      </marker>
+      <pattern id="hatch" patternUnits="userSpaceOnUse" width="1.3" height="1.3" patternTransform="rotate(45)">
+        <rect width="1.3" height="1.3" fill="#fff" />
+        <line x1="0" y1="0" x2="0" y2="1.3" stroke="#111" strokeWidth="0.13" />
+      </pattern>
+      <pattern id="hatch2" patternUnits="userSpaceOnUse" width="0.9" height="0.9" patternTransform="rotate(-45)">
+        <rect width="0.9" height="0.9" fill="#fff" />
+        <line x1="0" y1="0" x2="0" y2="0.9" stroke="#111" strokeWidth="0.1" />
+      </pattern>
+      <pattern id="dots" patternUnits="userSpaceOnUse" width="2" height="2">
+        <rect width="2" height="2" fill="#fff" />
+        <circle cx="1" cy="1" r="0.22" fill="#111" />
+      </pattern>
+    </defs>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Page                                                               */
+/* ------------------------------------------------------------------ */
+
+const LAYERS = [
+  { id: "dim", label: "Dimensions" },
+  { id: "callout", label: "Callouts" },
+  { id: "wire", label: "Wiring" },
+  { id: "hatch", label: "Hatching" },
+  { id: "note", label: "Notes" },
+] as const;
+
+type LayerId = (typeof LAYERS)[number]["id"];
+
+function fitBox(b: Box, padFrac = 0.04): Box {
+  const px = b.w * padFrac;
+  const py = b.h * padFrac;
+  return { x: b.x - px, y: b.y - py, w: b.w + px * 2, h: b.h + py * 2 };
+}
+
+export default function Page() {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [vb, setVb] = useState<Box>(fitBox(VIEWS[0].box, 0.004));
+  const vbRef = useRef(vb);
+  vbRef.current = vb;
+  const [view, setView] = useState("sheet");
+  const [active, setActive] = useState<number | null>(null);
+  const [layers, setLayers] = useState<Record<LayerId, boolean>>({
+    dim: true,
+    callout: true,
+    wire: true,
+    hatch: true,
+    note: true,
+  });
+  const anim = useRef<number | null>(null);
+  const [idle, setIdle] = useState(false);
+  const [fs, setFs] = useState(false);
+  const toggleFs = useCallback(() => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen?.();
+  }, []);
+  const drag = useRef<{ x: number; y: number; vb: Box; moved: boolean } | null>(null);
+
+  const animateTo = useCallback((target: Box) => {
+    if (anim.current) cancelAnimationFrame(anim.current);
+    const from = vbRef.current;
+    const t0 = performance.now();
+    const dur = 420;
+    const step = (now: number) => {
+      const p = Math.min(1, (now - t0) / dur);
+      const e = 1 - Math.pow(1 - p, 3);
+      setVb({
+        x: from.x + (target.x - from.x) * e,
+        y: from.y + (target.y - from.y) * e,
+        w: from.w + (target.w - from.w) * e,
+        h: from.h + (target.h - from.h) * e,
+      });
+      if (p < 1) anim.current = requestAnimationFrame(step);
+    };
+    anim.current = requestAnimationFrame(step);
+  }, []);
+
+  const goView = useCallback(
+    (id: string) => {
+      const v = VIEWS.find((q) => q.id === id);
+      if (!v) return;
+      setView(id);
+      animateTo(fitBox(v.box, id === "sheet" ? 0.004 : 0.03));
+    },
+    [animateTo],
+  );
+
+  const zoomBy = useCallback((f: number, cx?: number, cy?: number) => {
+    const b = vbRef.current;
+    const px = cx ?? b.x + b.w / 2;
+    const py = cy ?? b.y + b.h / 2;
+    const w = Math.min(Math.max(b.w * f, 20), SHEET.w * 3);
+    const h = (b.h / b.w) * w;
+    const k = w / b.w;
+    setVb({ x: px - (px - b.x) * k, y: py - (py - b.y) * k, w, h });
+  }, []);
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (anim.current) cancelAnimationFrame(anim.current);
+      const ctm = svg.getScreenCTM();
+      if (!ctm) return;
+      const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(ctm.inverse());
+      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        zoomBy(Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), pt.x, pt.y);
+      } else {
+        const b = vbRef.current;
+        const r = svg.getBoundingClientRect();
+        const s = Math.max(b.w / r.width, b.h / r.height);
+        setVb({ ...b, x: b.x + e.deltaX * s });
+      }
+      setView("");
+    };
+    svg.addEventListener("wheel", onWheel, { passive: false });
+    return () => svg.removeEventListener("wheel", onWheel);
+  }, [zoomBy]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === "INPUT") return;
+      if (e.key === "+" || e.key === "=") zoomBy(0.8);
+      else if (e.key === "-") zoomBy(1.25);
+      else if (e.key === "0") goView("sheet");
+      else if (e.key === "f" || e.key === "F") toggleFs();
+      else {
+        const i = Number(e.key);
+        if (i >= 1 && i <= 8) goView(VIEWS[i].id);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [zoomBy, goView, toggleFs]);
+
+  useEffect(() => {
+    let t: ReturnType<typeof setTimeout>;
+    const wake = () => {
+      setIdle(false);
+      clearTimeout(t);
+      t = setTimeout(() => setIdle(true), 2200);
+    };
+    const onFs = () => setFs(!!document.fullscreenElement);
+    wake();
+    window.addEventListener("pointermove", wake);
+    window.addEventListener("keydown", wake);
+    document.addEventListener("fullscreenchange", onFs);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("pointermove", wake);
+      window.removeEventListener("keydown", wake);
+      document.removeEventListener("fullscreenchange", onFs);
+    };
+  }, []);
+
+  const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0) return;
+    if (anim.current) cancelAnimationFrame(anim.current);
+    drag.current = { x: e.clientX, y: e.clientY, vb: vbRef.current, moved: false };
+  };
+  const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const d = drag.current;
+    const svg = svgRef.current;
+    if (!d || !svg) return;
+    const dx = e.clientX - d.x;
+    const dy = e.clientY - d.y;
+    if (!d.moved && Math.hypot(dx, dy) < 3) return;
+    if (!d.moved) {
+      d.moved = true;
+      svg.setPointerCapture(e.pointerId);
+    }
+    const r = svg.getBoundingClientRect();
+    const s = Math.max(d.vb.w / r.width, d.vb.h / r.height);
+    setVb({ ...d.vb, x: d.vb.x - dx * s, y: d.vb.y - dy * s });
+    setView("");
+  };
+  const onPointerUp = () => {
+    drag.current = null;
+  };
+
+  const downloadSvg = () => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const clone = svg.cloneNode(true) as SVGSVGElement;
+    clone.setAttribute("viewBox", `0 0 ${SHEET.w} ${SHEET.h}`);
+    clone.setAttribute("width", "841mm");
+    clone.setAttribute("height", "594mm");
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    clone.removeAttribute("style");
+    const blob = new Blob([clone.outerHTML], { type: "image/svg+xml" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "SSM-GA-001_smart-soil-monitor_A1.svg";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  const print = () => {
+    if (anim.current) cancelAnimationFrame(anim.current);
+    const prev = vbRef.current;
+    setVb({ x: 0, y: 0, w: SHEET.w, h: SHEET.h });
+    setTimeout(() => {
+      window.print();
+      setVb(prev);
+    }, 60);
+  };
+
+  const zoomPct = Math.round((SHEET.w / vb.w) * 100);
+  const svgClass =
+    "sheet " +
+    LAYERS.filter((l) => !layers[l.id])
+      .map((l) => `hide-${l.id}`)
+      .join(" ");
+
+  const activePart = PARTS.find((p) => p.n === active);
+
+  return (
+    <Hl.Provider value={{ active, set: setActive }}>
+      <main className={idle ? "app idle" : "app"}>
+        <header className="chrome bar top">
+          <div className="brand">
+            <div className="ttl">Smart Soil Monitor</div>
+            <div className="sub">
+              SSM-GA-001 <i>·</i> A1 841 × 594 mm <i>·</i> 15 parts <i>·</i> Rev A
+            </div>
+          </div>
+          <nav className="seg" aria-label="Views">
+            {VIEWS.map((v, i) => (
+              <button key={v.id} className={view === v.id ? "on" : ""} onClick={() => goView(v.id)} title={`Key ${i}`}>
+                {v.label}
+              </button>
+            ))}
+          </nav>
+          <div className="actions">
+            <button className="ghost" onClick={downloadSvg}>
+              Download SVG
+            </button>
+            <button className="ghost" onClick={toggleFs} title="Key F">
+              {fs ? "Exit full screen" : "Full screen"}
+            </button>
+            <button className="solid" onClick={print}>
+              Print A1
+            </button>
+          </div>
+        </header>
+
+        <div
+          className="stage"
+          onDoubleClick={() => goView("sheet")}
+          title="Drag to pan · scroll to zoom · double-click to fit"
+        >
+          <svg
+            ref={svgRef}
+            className={svgClass}
+            viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
+            preserveAspectRatio="xMidYMid meet"
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerUp}
+            role="img"
+            aria-label="Smart Soil Monitoring System A1 engineering blueprint"
+          >
+            <style>{SVG_CSS}</style>
+            <Defs />
+            <rect x={0} y={0} width={SHEET.w} height={SHEET.h} fill="#fff" />
+            <Frame />
+            <FrontView />
+            <SideView />
+            <RearView />
+            <ExplodedView />
+            <InternalView />
+            <SensorView />
+            <PowerView />
+            <PartsColumn />
+            <TitleBlock />
+          </svg>
+        </div>
+
+        <footer className="chrome bar bottom">
+          <div className="layers">
+            {LAYERS.map((l) => (
+              <label key={l.id} className={layers[l.id] ? "chk on" : "chk"}>
+                <input
+                  type="checkbox"
+                  checked={layers[l.id]}
+                  onChange={() => setLayers((s) => ({ ...s, [l.id]: !s[l.id] }))}
+                />
+                <span className="box" aria-hidden>
+                  <svg viewBox="0 0 10 10">
+                    <path d="M2.2 5.2 4.2 7.2 7.8 3" />
+                  </svg>
+                </span>
+                {l.label}
+              </label>
+            ))}
+          </div>
+          <div className="status">
+            {activePart ? (
+              <>
+                <b>{pad2(activePart.n)}</b> {activePart.name} <i>·</i> {activePart.spec}
+              </>
+            ) : (
+              <>Draft · conceptual dimensions · hover a callout or parts row</>
+            )}
+          </div>
+          <div className="zoom">
+            <button onClick={() => zoomBy(1.25)} aria-label="Zoom out">
+              −
+            </button>
+            <span>{zoomPct}%</span>
+            <button onClick={() => zoomBy(0.8)} aria-label="Zoom in">
+              +
+            </button>
+            <button onClick={() => goView("sheet")} aria-label="Fit sheet" className="fit">
+              <svg viewBox="0 0 14 14">
+                <path d="M1 5V1h4M9 1h4v4M13 9v4H9M5 13H1V9" />
+              </svg>
+            </button>
+          </div>
+        </footer>
+
+        <style>{`
+          .app{position:fixed;inset:0;background:#fff;overflow:hidden}
+          .bar{position:absolute;left:12px;right:12px;display:flex;align-items:center;gap:16px;padding:8px 14px;background:rgba(255,255,255,.92);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid #e3e2de;border-radius:12px;box-shadow:0 4px 20px rgba(0,0,0,.08);z-index:2;transition:opacity .35s,transform .35s}
+          .bar.top{top:12px}
+          .bar.bottom{bottom:12px;font-size:12px}
+          .app.idle .bar{opacity:0;pointer-events:none}
+          .app.idle .bar.top{transform:translateY(-8px)}
+          .app.idle .bar.bottom{transform:translateY(8px)}
+          .app.idle .stage svg{cursor:none}
+          .brand{min-width:220px}
+          .ttl{font-size:16px;font-weight:500;letter-spacing:-.01em}
+          .sub{font-size:11.5px;color:#7a7975;margin-top:2px}
+          .sub i,.status i{font-style:normal;color:#c4c3bf;margin:0 2px}
+          .seg{display:flex;gap:2px;padding:3px;background:#f2f1ee;border:1px solid #e6e5e1;border-radius:9px;margin:0 auto;overflow-x:auto;max-width:100%}
+          .seg button{border:0;background:transparent;padding:5px 11px;border-radius:6px;font-size:12px;color:#55544f;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
+          .seg button:hover{color:#111}
+          .seg button.on{background:#fff;color:#111;box-shadow:0 1px 2px rgba(0,0,0,.08),0 0 0 1px rgba(0,0,0,.04)}
+          .actions{display:flex;gap:8px;min-width:220px;justify-content:flex-end}
+          .actions button{font-size:12px;padding:6px 12px;border-radius:7px;cursor:pointer}
+          .ghost{background:#fff;border:1px solid #dddcd8}
+          .ghost:hover{background:#f6f5f2}
+          .solid{background:#111;color:#fff!important;border:1px solid #111}
+          .solid:hover{background:#2a2a2a}
+          .stage{position:absolute;inset:0;padding:0}
+          .stage svg{width:100vw;height:100vh;display:block;cursor:grab;touch-action:none}
+          .stage svg:active{cursor:grabbing}
+          .layers{display:flex;gap:14px;min-width:220px}
+          .chk{display:flex;align-items:center;gap:6px;cursor:pointer;color:#55544f;user-select:none}
+          .chk input{position:absolute;opacity:0;pointer-events:none}
+          .chk .box{width:14px;height:14px;border-radius:50%;border:1px solid #c9c8c4;display:grid;place-items:center;transition:background .15s,border-color .15s}
+          .chk .box svg{width:10px;height:10px;fill:none;stroke:#fff;stroke-width:1.6;opacity:0}
+          .chk.on{color:#111}
+          .chk.on .box{background:#111;border-color:#111}
+          .chk.on .box svg{opacity:1}
+          .chk input:focus-visible + .box{outline:2px solid #111;outline-offset:2px}
+          .status{margin:0 auto;color:#7a7975;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+          .status b{color:#111;font-weight:600;font-family:var(--font-mono)}
+          .zoom{display:flex;align-items:center;gap:8px;min-width:140px;justify-content:flex-end;color:#55544f}
+          .zoom span{font-variant-numeric:tabular-nums;min-width:40px;text-align:center}
+          .zoom button{border:0;background:transparent;font-size:15px;width:24px;height:24px;border-radius:6px;cursor:pointer;display:grid;place-items:center}
+          .zoom button:hover{background:#f2f1ee}
+          .zoom .fit svg{width:13px;height:13px;fill:none;stroke:#55544f;stroke-width:1.3}
+          button:focus-visible{outline:2px solid #111;outline-offset:2px}
+          @media (max-width:1100px){.brand,.actions,.layers{min-width:0}.status{display:none}}
+          @media (max-width:760px){.bar.top{flex-wrap:wrap}.seg{order:3;width:100%}.layers{gap:10px;overflow-x:auto}}
+        `}</style>
+      </main>
+    </Hl.Provider>
+  );
+}

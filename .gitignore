@@ -1,0 +1,12 @@
+node_modules/
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+.DS_Store
+.env*
+# third-party agent skills (contains an obfuscated script; not part of this project)
+.agents/
+skills-lock.json
+# unused create-next-app starter, not part of the site
+blueprint/
