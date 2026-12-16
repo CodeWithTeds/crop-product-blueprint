@@ -631,6 +631,72 @@ const HIGHLIGHTS = [
   { img: "/side4k.jpeg", alt: "Side of the monitor with mounting brackets", b: "Runs on sunlight.", t: "A 5V mini solar panel charges an 18650 cell through a TP4056 module, so it can live out in the field." },
 ];
 
+const IN_THE_BOX: [string, string][] = [
+  ["Monitor unit", "The enclosure with every board, sensor and the battery already wired inside."],
+  ["Soil pH/NPK probe", "RS485 probe with three steel pins for pH, nitrogen, phosphorus and potassium."],
+  ["Soil moisture probe", "Capacitive probe with no exposed electrodes, so it lasts in wet soil."],
+  ["Mounting screws", "For fixing the rear brackets to a wall or post."],
+  ["User manual", "Setup, probe placement and reading the screen."],
+];
+
+const COMPONENTS: { name: string; role: string; group: string }[] = [
+  { name: "ESP32 dev board", role: "Reads every sensor and sends the data over Wi-Fi.", group: "Brain" },
+  { name: "Soil pH/NPK sensor", role: "pH, nitrogen, phosphorus and potassium over RS485.", group: "Soil" },
+  { name: "Soil moisture sensor", role: "Capacitive, analog output.", group: "Soil" },
+  { name: "DHT22 sensor", role: "Air temperature and relative humidity.", group: "Air" },
+  { name: "LDR module", role: "How much light the crop gets.", group: "Light" },
+  { name: "GPS module", role: "Tags each reading with where it was taken.", group: "Location" },
+  { name: "Relay module", role: "Switches an external device such as a pump.", group: "Control" },
+  { name: "5V mini solar panel", role: "Charges the battery during the day.", group: "Power" },
+  { name: "TP4056 charger", role: "Safely charges one Li-ion cell.", group: "Power" },
+  { name: "18650 battery", role: "3.7V rechargeable cell that runs it at night.", group: "Power" },
+  { name: "Battery holder", role: "Holds the 18650 cell in place.", group: "Power" },
+  { name: "Diode", role: "Stops the battery draining back into the panel.", group: "Power" },
+  { name: "Connecting wires", role: "Male-to-male and male-to-female jumpers.", group: "Wiring" },
+  { name: "Enclosure materials", role: "Plywood case with a removable front cover.", group: "Body" },
+];
+
+function Product() {
+  const price = Object.fromEntries(COST) as Record<string, number>;
+  return (
+    <section id="product" className="sec">
+      <div className="wrap">
+        <p className="kicker">The kit</p>
+        <h2 className="h2">Everything in one box.</h2>
+        <p className="lede">
+          Open it, push two probes into the soil, mount the monitor on a post. <b>Readings show on the screen and go out over Wi-Fi.</b>
+        </p>
+      </div>
+      <div className="kit-hero">
+        <img className="kit-img" src="/product-kit.jpg" alt="Smart Soil Monitor Kit: the monitor unit, soil pH/NPK probe, soil moisture probe, user manual and screws in front of the kit box" />
+      </div>
+      <div className="wrap">
+        <h3 className="kit-h3">In the box</h3>
+        <ol className="kit-box">
+          {IN_THE_BOX.map(([n, d], i) => (
+            <li key={n}>
+              <span className="kit-num">{String(i + 1).padStart(2, "0")}</span>
+              <b>{n}</b>
+              <span>{d}</span>
+            </li>
+          ))}
+        </ol>
+        <h3 className="kit-h3">Components inside</h3>
+        <div className="comp-grid">
+          {COMPONENTS.map((c) => (
+            <div key={c.name} className="comp">
+              <span className="comp-group">{c.group}</span>
+              <b>{c.name}</b>
+              <span className="comp-role">{c.role}</span>
+              {price[c.name] != null && <span className="comp-price">₱{price[c.name].toLocaleString("en-PH")}</span>}
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Highlights() {
   const secRef = useRef<HTMLElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
@@ -743,6 +809,7 @@ function Hero() {
 
 const NAV_LINKS: [string, string][] = [
   ["#highlights", "Highlights"],
+  ["#product", "Kit"],
   ["#sensors", "Sensors"],
   ["#power", "Power"],
   ["#design", "Design"],
@@ -829,7 +896,7 @@ export default function Page() {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const sel = [
       ".sec .kicker", ".sec .h2", ".sec .lede", ".fine", ".stats > div", ".tile", ".flow-step",
-      ".split > img", ".feat li", ".spec > div", ".bar", ".closing-img",
+      ".split > img", ".feat li", ".kit-img", ".kit-box li", ".comp", ".spec > div", ".bar", ".closing-img",
       ".cta-row", ".sheet svg",
     ].join(",");
     const els = Array.from(document.querySelectorAll<HTMLElement>(sel));
@@ -877,6 +944,7 @@ export default function Page() {
       <Nav />
       <Hero />
       <Highlights />
+      <Product />
 
       {/* why */}
       <section id="why" className="sec">
@@ -1256,7 +1324,21 @@ body{background:#fff;overflow-x:hidden}
 
 a:focus-visible,button:focus-visible{outline:2px solid #0071e3;outline-offset:3px}
 
+.kit-hero{max-width:1440px;margin:0 auto clamp(48px,6vw,80px);padding:0 24px}
+.kit-img{display:block;width:100%;height:auto}
+.kit-h3{margin:0 0 22px;font-size:clamp(24px,2.4vw,32px);font-weight:600;letter-spacing:-.02em}
+.kit-box{list-style:none;margin:0 0 clamp(56px,7vw,96px);padding:0;display:grid;grid-template-columns:repeat(5,1fr);gap:28px}
+.kit-box li{display:flex;flex-direction:column;gap:6px;font-size:15px;line-height:1.45;color:#6e6e73}
+.kit-box b{font-size:17px;color:#1d1d1f;font-weight:600}
+.kit-num{font-size:13px;font-weight:600;color:#34a853;letter-spacing:.04em}
+.comp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}
+.comp{background:#f5f5f7;padding:22px 22px 20px;display:flex;flex-direction:column;gap:6px;min-height:150px}
+.comp b{font-size:17px;font-weight:600;color:#1d1d1f}
+.comp-group{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#86868b}
+.comp-role{font-size:14px;line-height:1.45;color:#6e6e73;flex:1}
+.comp-price{font-size:14px;font-weight:600;color:#1d1d1f;margin-top:8px}
 @media (max-width:900px){
+  .kit-box{grid-template-columns:repeat(2,1fr)}
   .gnav-bar{justify-content:space-between}
   .gnav-links{display:none}
   .gnav-name{display:inline}
@@ -1279,6 +1361,8 @@ a:focus-visible,button:focus-visible{outline:2px solid #0071e3;outline-offset:3p
   .bar{grid-template-columns:130px 1fr 70px;font-size:14px}
 }
 @media (max-width:600px){
+  .kit-box{grid-template-columns:1fr}
+  .kit-hero{padding:0}
   .wrap{padding:0 20px}
   .sec{padding:72px 0}
   .tiles{grid-template-columns:1fr}
