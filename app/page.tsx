@@ -707,23 +707,54 @@ function Hero() {
   );
 }
 
+const NAV_LINKS: [string, string][] = [
+  ["#highlights", "Highlights"],
+  ["#sensors", "Sensors"],
+  ["#power", "Power"],
+  ["#design", "Design"],
+  ["#blueprint", "Blueprint"],
+  ["#specs", "Specs"],
+  ["#cost", "Cost"],
+];
+
 function Nav() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
   return (
-    <nav className="gnav" aria-label="Sections">
-      <a href="#overview" className="gnav-logo" aria-label="Smart Soil Monitor">
-        <svg viewBox="-20 -22 42 38">
-          <path d="M0,14 C0,6 0,2 1,-4" />
-          <path d="M0.5,2 C-2,-8 -11,-11 -17,-9 C-15,-1 -7,4 0.5,2 Z" />
-          <path d="M1,-4 C3,-15 13,-20 20,-18 C18,-8 9,-3 1,-4 Z" />
-        </svg>
-      </a>
-      <a href="#highlights">Highlights</a>
-      <a href="#sensors">Sensors</a>
-      <a href="#power">Power</a>
-      <a href="#design">Design</a>
-      <a href="#blueprint">Blueprint</a>
-      <a href="#specs">Specs</a>
-      <a href="#cost">Cost</a>
+    <nav className={open ? "gnav open" : "gnav"} aria-label="Sections">
+      <div className="gnav-bar">
+        <a href="#overview" className="gnav-logo" aria-label="Smart Soil Monitor" onClick={() => setOpen(false)}>
+          <svg viewBox="-20 -22 42 38">
+            <path d="M0,14 C0,6 0,2 1,-4" />
+            <path d="M0.5,2 C-2,-8 -11,-11 -17,-9 C-15,-1 -7,4 0.5,2 Z" />
+            <path d="M1,-4 C3,-15 13,-20 20,-18 C18,-8 9,-3 1,-4 Z" />
+          </svg>
+          <span className="gnav-name">Smart Soil Monitor</span>
+        </a>
+        <div className="gnav-links">
+          {NAV_LINKS.map(([h, t]) => (
+            <a key={h} href={h}>
+              {t}
+            </a>
+          ))}
+        </div>
+        <button className="gnav-menu" aria-expanded={open} aria-controls="gnav-panel" aria-label={open ? "Close menu" : "Open menu"} onClick={() => setOpen((o) => !o)}>
+          <span />
+          <span />
+        </button>
+      </div>
+      <div id="gnav-panel" className="gnav-panel" hidden={!open}>
+        {NAV_LINKS.map(([h, t]) => (
+          <a key={h} href={h} onClick={() => setOpen(false)}>
+            {t}
+          </a>
+        ))}
+      </div>
     </nav>
   );
 }
@@ -957,6 +988,8 @@ export default function Page() {
         </div>
       </section>
       <section id="blueprint" className="sheet">
+        <p className="bp-hint">Swipe to explore the blueprint · pinch to zoom</p>
+        <div className="bp-scroll">
         <svg ref={svgRef} className="bp" viewBox="6 14 1488 912" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Smart Soil Monitor hardware design blueprint">
           <style>{CSS}</style>
           <defs>
@@ -976,6 +1009,7 @@ export default function Page() {
           <SpecTable />
           <Notes top={540} />
         </svg>
+        </div>
       </section>
 
       {/* specs */}
@@ -1070,10 +1104,21 @@ body{background:#fff;overflow-x:hidden}
 .app img{display:block;max-width:100%}
 .wrap{max-width:1080px;margin:0 auto;padding:0 24px}
 
-.gnav{position:sticky;top:0;z-index:30;height:44px;display:flex;align-items:center;justify-content:center;gap:clamp(14px,3.2vw,40px);background:rgba(22,22,23,.8);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);padding:0 16px;overflow-x:auto}
+.gnav{position:sticky;top:0;z-index:30;background:rgba(22,22,23,.82);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);padding-top:env(safe-area-inset-top)}
+.gnav-bar{height:44px;display:flex;align-items:center;justify-content:center;gap:clamp(14px,3.2vw,40px);padding:0 max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))}
+.gnav-links{display:flex;gap:clamp(14px,3.2vw,40px)}
 .gnav a{color:rgba(255,255,255,.8);font-size:12px;letter-spacing:-.01em;text-decoration:none;white-space:nowrap}
 .gnav a:hover{color:#fff}
+.gnav-logo{display:flex;align-items:center;gap:8px}
 .gnav-logo svg{width:18px;height:18px;fill:none;stroke:#fff;stroke-width:2.2;stroke-linejoin:round;display:block}
+.gnav-name{display:none;font-size:14px!important;font-weight:600;color:#f5f5f7}
+.gnav-menu{display:none;width:44px;height:44px;margin-right:-12px;border:0;background:none;cursor:pointer;position:relative}
+.gnav-menu span{position:absolute;left:14px;right:14px;height:1.5px;background:#f5f5f7;border-radius:1px}
+.gnav-menu span:first-child{top:18px}
+.gnav-menu span:last-child{top:25px}
+.gnav.open .gnav-menu span:first-child{top:21.5px;transform:rotate(45deg)}
+.gnav.open .gnav-menu span:last-child{top:21.5px;transform:rotate(-45deg)}
+.gnav-panel{display:none}
 
 .hero{position:relative;height:calc(100vh - 44px);height:calc(100svh - 44px);min-height:520px;background:#000;color:#f5f5f7;overflow:hidden}
 .hero video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
@@ -1141,7 +1186,9 @@ body{background:#fff;overflow-x:hidden}
 .feat b{color:#1d1d1f;font-weight:600}
 
 .sheet{position:relative;height:calc(100vh - 44px);height:calc(100svh - 44px);background:#fff;border:0}
+.bp-scroll{width:100%;height:100%}
 .sheet svg{width:100%;height:100%;display:block}
+.bp-hint{display:none}
 .bp-head{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;flex-wrap:wrap}
 .chrome{display:flex;gap:8px;margin-bottom:clamp(32px,4vw,56px)}
 .sheet:fullscreen{height:100vh}
@@ -1173,6 +1220,18 @@ body{background:#fff;overflow-x:hidden}
 a:focus-visible,button:focus-visible{outline:2px solid #0071e3;outline-offset:3px}
 
 @media (max-width:900px){
+  .gnav-bar{justify-content:space-between}
+  .gnav-links{display:none}
+  .gnav-name{display:inline}
+  .gnav-menu{display:block}
+  .gnav.open .gnav-panel{display:flex;flex-direction:column;padding:6px 24px 22px;max-height:calc(100svh - 44px);overflow-y:auto}
+  .gnav-panel a{font-size:24px;font-weight:600;color:#f5f5f7;padding:10px 0;letter-spacing:-.02em}
+  .sheet{height:auto}
+  .bp-hint{display:block;margin:0;padding:14px 24px 6px;font-size:13px;color:#86868b}
+  .bp-scroll{height:auto;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:12px}
+  .sheet svg{width:1100px;max-width:none;height:auto}
+  .tile{min-height:200px;padding:26px 24px 28px}
+  .bp-head .chrome{margin-bottom:28px}
   .stats{grid-template-columns:repeat(2,1fr)}
   .tiles{grid-template-columns:1fr 1fr}
   .tile.span2{grid-column:span 2}
@@ -1183,9 +1242,25 @@ a:focus-visible,button:focus-visible{outline:2px solid #0071e3;outline-offset:3p
   .bar{grid-template-columns:130px 1fr 70px;font-size:14px}
 }
 @media (max-width:600px){
+  .wrap{padding:0 20px}
+  .sec{padding:72px 0}
   .tiles{grid-template-columns:1fr}
+  .tile{min-height:0}
+  .t-big{margin-top:20px}
+  .flow{grid-template-columns:1fr}
+  .lede{margin-bottom:36px}
+  .stats{gap:28px 16px}
+  .bar{grid-template-columns:110px 1fr 62px;gap:10px;font-size:13px}
+  .hl-card{flex-basis:88vw}
+  .hl-card figcaption{font-size:16px}
+  .headline{font-size:clamp(46px,14vw,64px)}
+  .eyebrow{font-size:20px}
+  .sound{top:14px}
+  .chrome{flex-wrap:wrap}
+  .hero-cta{padding:6px 6px 6px 18px;gap:12px;font-size:15px;bottom:max(20px,env(safe-area-inset-bottom))}
+  .hero-cta .btn{padding:10px 18px;font-size:15px}
   .tile.span2{grid-column:auto}
-  .hero-cta{left:20px;right:20px;justify-content:space-between;bottom:24px}
+  .hero-cta{left:20px;right:20px;justify-content:space-between;bottom:max(20px,env(safe-area-inset-bottom))}
   .hero-copy{bottom:110px}
 }
 @media print{
